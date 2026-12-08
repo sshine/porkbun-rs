@@ -110,6 +110,13 @@ fn queue_config(args: &Args) -> QueueConfig {
 
 async fn serve(args: &Args) -> Result<(), StartupError> {
     let gtlds = load_gtlds(args)?;
+    if gtlds.len() > 250 {
+        tracing::warn!(
+            suffixes = gtlds.len(),
+            "the gTLD list is large; a full lookup is a scanning-shaped workload and \
+             can trip Porkbun's sustained-checking policy"
+        );
+    }
     let limits = rate_limits(args)?;
     let (api_key, secret_api_key) = match (&args.api_key, &args.secret_api_key) {
         (Some(api_key), Some(secret_api_key)) => (api_key, secret_api_key),

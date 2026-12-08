@@ -408,7 +408,7 @@ impl Actor {
                     let result = by_domain.remove(&key).unwrap_or_else(|| {
                         DomainResult::unknown(
                             entry.domain.clone(),
-                            crate::types::tld_of(&entry.domain).to_owned(),
+                            crate::types::tld_of(&entry.domain),
                             crate::now_epoch(),
                             "the bulk response did not mention this name",
                         )
@@ -443,11 +443,7 @@ impl Actor {
 /// A helper for translating a fake checker's answers, used by tests.
 #[cfg(test)]
 pub(crate) fn available(domain: &str) -> DomainResult {
-    DomainResult::available(
-        domain.to_owned(),
-        crate::types::tld_of(domain).to_owned(),
-        0,
-    )
+    DomainResult::available(domain.to_owned(), crate::types::tld_of(domain), 0)
 }
 
 /// A checker that records batches and answers every name available.

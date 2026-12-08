@@ -17,7 +17,7 @@ registration price, renewal price and the status Porkbun actually reported.
 | `crates/porkbun-frontend` | Leptos 0.8 CSR, compiled to WebAssembly and served as static files. |
 | `deploy/helm/porkbun-rs` | The chart: daemon, web service, Services, the gTLD ConfigMap, probes, resources and PDBs. It never holds a secret. |
 | `e2e` | Playwright suite against the real web service and a deterministic fixture daemon. |
-| `config/gtlds.toml` | The single source of truth for the approved list; also shipped as a ConfigMap. |
+| `config/gtlds.txt` | Porkbun's full supported suffix list, one per line; the single source of truth, also shipped as a ConfigMap. Delete lines to trim it. |
 
 The daemon is the only process that talks to Porkbun. The web service submits a
 job and polls it, which is what keeps one rate limiter authoritative for the
@@ -68,7 +68,7 @@ Sources:
 
 ## The pipeline
 
-1. **Candidates.** A validated single label is crossed with `config/gtlds.toml`.
+1. **Candidates.** A validated single label is crossed with `config/gtlds.txt`.
    A full domain is rejected: the frontend may not add a TLD.
 1. **NS pre-filter.** A name with NS records is delegated and therefore taken.
    It is stored as taken with `price_source: ns_delegation` and never reaches
@@ -87,16 +87,27 @@ Porkbun's `invalid` array is a distinct outcome, not an error and not
 “unavailable”. `unresolved` (the registry did not answer) and a missing entry
 are also distinct, and are reported as `unknown`.
 
+The committed list is Porkbun's **full** `pricing/get` catalog: 915 suffixes,
+including multi-label suffixes (`co.uk`, `com.au`) and punycode IDNs. A lookup
+against all of them is a scanning-shaped workload: it spends the 200-domain
+budget for about five minutes and can trip Porkbun's sustained-checking policy.
+`config/gtlds.txt` is a plain text file; delete the lines you do not want. Blank
+lines and lines beginning with `#` are ignored, and multi-label suffixes are
+valid entries.
+
 ## Running it
 
 ```console
 $ nix develop
-$ secretspec config global init          # once
-$ secretspec set PORKBUN_API_KEY
-$ secretspec set PORKBUN_SECRET_API_KEY
-$ just run-daemon                        # credentials only for this command
-$ just run-web                           # in another shell
+$ just secrets-init         # once per machine; configure the default provider
+$ just seed-porkbun-keys    # prompts for the API key, then the secret API key
+$ just run-daemon           # credentials only for this command
+$ just run-web              # in another shell
 ```
+
+`seed-porkbun-keys` is the local keyring seed. The cluster's equivalent is
+`just seed-porkbun-rs-api-keys` in `kubenix-cluster`, which writes both keys to
+Vault for the VaultStaticSecret.
 
 `just run-daemon` injects the two credentials through `secretspec run`; they
 are never written to a file, a log or the Nix store. The web service needs no
@@ -140,7 +151,7 @@ to an existing Secret; the chart never contains values.
 
 `helm template` and `kubeconform` run in `just chart-check` and in
 `nix flake check`; the same check extracts the rendered ConfigMap and compares
-it byte-for-byte with `config/gtlds.toml`.
+it byte-for-byte with `config/gtlds.txt`.
 
 ## Known limits and deliberate choices
 

@@ -240,7 +240,7 @@ impl HttpCore {
                 .unwrap_or_else(|| "the check returned no response object".to_owned()),
         })?;
         let tld = crate::types::tld_of(domain);
-        Ok(answer.to_result(domain, tld, now_epoch()))
+        Ok(answer.to_result(domain, &tld, now_epoch()))
     }
 
     async fn pricing(&self, tlds: Option<&[String]>) -> Result<PriceTable> {

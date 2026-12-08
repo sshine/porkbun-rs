@@ -8,4 +8,4 @@ with the keys {{ .Values.apiKeys.apiKeyKey }} and {{ .Values.apiKeys.secretApiKe
 It never holds the values itself.
 
 The gTLD list is the ConfigMap {{ include "porkbun-rs.gtldsConfigMap" . }}, rendered from
-files/gtlds.toml. The frontend can only read what that ConfigMap supplies.
+files/gtlds.txt. The frontend can only read what that ConfigMap supplies.

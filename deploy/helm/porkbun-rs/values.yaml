@@ -18,11 +18,11 @@ apiKeys:
   secretApiKeyKey: secret-api-key
 
 # The one list the daemon and the web service both read. The chart renders it
-# from files/gtlds.toml, which is kept byte-identical to config/gtlds.toml by a
+# from files/gtlds.txt, which is kept byte-identical to config/gtlds.txt by a
 # test.
 gtlds:
   mountPath: /etc/porkbun-rs
-  fileName: gtlds.toml
+  fileName: gtlds.txt
 
 service:
   type: ClusterIP

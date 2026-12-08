@@ -67,7 +67,7 @@ impl fmt::Display for BaseName {
     }
 }
 
-/// A base name crossed with one TLD.
+/// A base name crossed with one TLD or public suffix.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DomainName {
     base: BaseName,
@@ -75,23 +75,28 @@ pub struct DomainName {
 }
 
 impl DomainName {
-    /// Combines a validated base with a TLD.
+    /// Combines a validated base with a TLD or public suffix.
     ///
-    /// The TLD is normalized but not validated against a list here; the
+    /// The suffix may have more than one label (`co.uk`, `com.au`). It is
+    /// validated label by label but not checked against a list here; the
     /// `GtldList` is the authority, and this type is also used for domains
     /// that arrive from outside the form.
     pub fn new(base: BaseName, tld: impl AsRef<str>) -> Result<Self, DomainError> {
-        let tld = normalize_tld(tld.as_ref())?;
+        let tld = normalize_suffix(tld.as_ref())?;
+        let total = base.as_str().len() + 1 + tld.len();
+        if total > 253 {
+            return Err(DomainError::DomainTooLong(total));
+        }
         Ok(Self { base, tld })
     }
 
-    /// Parses a full domain into its base and TLD.
+    /// Parses a full domain into its first label and the suffix after it.
     ///
-    /// Used for the NS pre-filter and for results read back from storage, not
-    /// for the lookup form.
+    /// The split is at the first dot, not the last, so `coffee.co.uk` keeps
+    /// `co.uk` as its suffix.
     pub fn parse(input: &str) -> Result<Self, DomainError> {
         let trimmed = input.trim().trim_end_matches('.');
-        let (base, tld) = trimmed.rsplit_once('.').ok_or(DomainError::MissingTld)?;
+        let (base, tld) = trimmed.split_once('.').ok_or(DomainError::MissingTld)?;
         let base = BaseName::parse(base)?;
         Self::new(base, tld)
     }
@@ -101,7 +106,7 @@ impl DomainName {
         &self.base
     }
 
-    /// The TLD without a leading dot.
+    /// The TLD or public suffix without a leading dot.
     pub fn tld(&self) -> &str {
         &self.tld
     }
@@ -118,19 +123,30 @@ impl fmt::Display for DomainName {
     }
 }
 
-fn normalize_tld(tld: &str) -> Result<String, DomainError> {
-    let lower = tld.trim().trim_start_matches('.').to_ascii_lowercase();
+fn normalize_suffix(suffix: &str) -> Result<String, DomainError> {
+    let lower = suffix.trim().trim_matches('.').to_ascii_lowercase();
     if lower.is_empty() {
         return Err(DomainError::EmptyTld);
     }
-    if lower.len() > 63 {
+    if lower.len() > 253 {
         return Err(DomainError::TldTooLong(lower.len()));
     }
-    if !lower
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err(DomainError::InvalidTld(lower));
+    for label in lower.split('.') {
+        if label.is_empty() {
+            return Err(DomainError::InvalidTld(lower.clone()));
+        }
+        if label.len() > 63 {
+            return Err(DomainError::TldTooLong(label.len()));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(DomainError::InvalidTld(lower.clone()));
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(DomainError::InvalidTld(lower.clone()));
+        }
     }
     Ok(lower)
 }
@@ -162,12 +178,15 @@ pub enum DomainError {
     /// The TLD was empty.
     #[error("a TLD is required")]
     EmptyTld,
-    /// The TLD is longer than DNS allows.
-    #[error("a TLD may be at most 63 bytes, got {0}")]
+    /// A suffix label is longer than DNS allows, or the suffix is too long.
+    #[error("a suffix label may be at most 63 bytes, got {0}")]
     TldTooLong(usize),
-    /// The TLD contains a character DNS does not allow.
-    #[error("invalid TLD {0:?}")]
+    /// The suffix contains a label DNS does not allow.
+    #[error("invalid suffix {0:?}")]
     InvalidTld(String),
+    /// The combined base and suffix exceed DNS's 253-byte limit.
+    #[error("a domain may be at most 253 bytes, got {0}")]
+    DomainTooLong(usize),
 }
 
 #[cfg(test)]
@@ -213,9 +232,35 @@ mod tests {
     }
 
     #[test]
+    fn crosses_a_base_with_a_multi_label_suffix() {
+        let base = BaseName::parse("coffee").expect("valid");
+        let domain = DomainName::new(base, ".CO.UK").expect("valid");
+        assert_eq!(domain.as_string(), "coffee.co.uk");
+        assert_eq!(domain.tld(), "co.uk");
+    }
+
+    #[test]
     fn parses_a_full_domain_for_the_pre_filter() {
         let domain = DomainName::parse("coffee.dev.").expect("valid");
         assert_eq!(domain.base().as_str(), "coffee");
         assert_eq!(domain.tld(), "dev");
+
+        let domain = DomainName::parse("coffee.co.uk").expect("valid");
+        assert_eq!(domain.base().as_str(), "coffee");
+        assert_eq!(domain.tld(), "co.uk");
+    }
+
+    #[test]
+    fn rejects_a_bad_suffix() {
+        let base = BaseName::parse("coffee").expect("valid");
+        for suffix in ["co..uk", "-co.uk", "co.uk-", "co uk"] {
+            assert!(
+                matches!(
+                    DomainName::new(base.clone(), suffix),
+                    Err(DomainError::InvalidTld(_))
+                ),
+                "{suffix} should be rejected"
+            );
+        }
     }
 }

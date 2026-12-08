@@ -1,9 +1,12 @@
-//! The pre-approved gTLD list.
+//! The pre-approved suffix list.
 //!
-//! One file, `config/gtlds.toml`, is embedded at compile time and copied into
-//! the Helm chart as a ConfigMap. The parser sorts and de-duplicates, so the
-//! embedded list, the ConfigMap and the chart's copy compare equal as sets
-//! even if someone reorders them.
+//! One file, `config/gtlds.txt`, is embedded at compile time and copied into
+//! the Helm chart as a ConfigMap. It is Porkbun's full catalog, one suffix per
+//! line, including multi-label suffixes such as `co.uk`; a line beginning with
+//! `#` and a blank line are ignored. Delete lines you do not want.
+//!
+//! The parser sorts and de-duplicates, so the embedded list, the ConfigMap and
+//! the chart's copy compare equal as sets even if someone reorders them.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,7 +15,7 @@ use serde::Deserialize;
 
 use crate::domain::{BaseName, DomainError, DomainName};
 
-/// The list of TLDs a lookup may cross a base name with.
+/// The list of TLDs and public suffixes a lookup may cross a base name with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GtldList {
     tlds: Vec<String>,
@@ -24,43 +27,77 @@ struct GtldFile {
 }
 
 impl GtldList {
-    /// The list committed at `config/gtlds.toml`.
+    /// The list committed at `config/gtlds.txt`.
     pub fn embedded() -> Result<Self, GtldError> {
-        Self::from_toml(include_str!("../../../config/gtlds.toml"))
+        Self::from_text(include_str!("../../../config/gtlds.txt"))
     }
 
-    /// Parses the TOML shape the ConfigMap carries.
+    /// Parses the committed text shape: one suffix per line, `#` comments.
+    pub fn from_text(input: &str) -> Result<Self, GtldError> {
+        let entries = input.lines().filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                None
+            } else {
+                Some(line.to_owned())
+            }
+        });
+        Self::new(entries)
+    }
+
+    /// Parses the older TOML shape, kept for a caller that still has one.
     pub fn from_toml(input: &str) -> Result<Self, GtldError> {
         let file: GtldFile = toml::from_str(input).map_err(GtldError::Parse)?;
         Self::new(file.tlds)
     }
 
     /// Reads and parses a ConfigMap mount.
+    ///
+    /// A `.toml` path is parsed as TOML; every other path is the line-oriented
+    /// text shape.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, GtldError> {
         let path = path.as_ref();
         let input = std::fs::read_to_string(path).map_err(|source| GtldError::Io {
             path: path.display().to_string(),
             source,
         })?;
-        Self::from_toml(&input)
+        if path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"))
+        {
+            Self::from_toml(&input)
+        } else {
+            Self::from_text(&input)
+        }
     }
 
     /// Validates, normalizes, sorts and de-duplicates a list.
+    ///
+    /// Each entry is a TLD or a multi-label public suffix. Every label is
+    /// checked separately, so `co.uk` and `com.au` are valid and `co..uk` is
+    /// not.
     pub fn new(tlds: impl IntoIterator<Item = String>) -> Result<Self, GtldError> {
         let mut unique = BTreeSet::new();
         for raw in tlds {
-            let tld = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            let tld = raw.trim().trim_matches('.').to_ascii_lowercase();
             if tld.is_empty() {
                 return Err(GtldError::Empty);
             }
-            if tld.len() > 63 {
+            if tld.len() > 253 {
                 return Err(GtldError::TooLong(tld));
             }
-            if !tld
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            {
-                return Err(GtldError::Invalid(tld));
+            for label in tld.split('.') {
+                if label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                {
+                    return Err(GtldError::Invalid(tld));
+                }
             }
             unique.insert(tld);
         }
@@ -77,13 +114,28 @@ impl GtldList {
         self.tlds.iter().map(String::as_str)
     }
 
-    /// Whether a TLD is on the list, accepting a leading dot and any case.
+    /// Whether a suffix is on the list, accepting a leading dot and any case.
     pub fn contains(&self, tld: &str) -> bool {
-        let tld = tld.trim().trim_start_matches('.').to_ascii_lowercase();
+        let tld = tld.trim().trim_matches('.').to_ascii_lowercase();
         self.tlds.binary_search(&tld).is_ok()
     }
 
-    /// The number of TLDs.
+    /// The longest known suffix of a domain, or `None` when it has none.
+    ///
+    /// `coffee.co.uk` returns `co.uk`; `coffee.com` returns `com`. A suffix
+    /// the list does not know is not guessed at here.
+    pub fn suffix_of<'a>(&self, domain: &'a str) -> Option<&'a str> {
+        let domain = domain.trim_end_matches('.');
+        for (index, _) in domain.match_indices('.') {
+            let suffix = &domain[index + 1..];
+            if self.contains(suffix) {
+                return Some(suffix);
+            }
+        }
+        None
+    }
+
+    /// The number of suffixes.
     pub fn len(&self) -> usize {
         self.tlds.len()
     }
@@ -120,11 +172,11 @@ pub enum GtldError {
     /// A TLD was empty.
     #[error("the gTLD list contains an empty entry")]
     Empty,
-    /// A TLD was longer than DNS allows.
-    #[error("TLD {0:?} is longer than 63 bytes")]
+    /// A suffix was longer than DNS allows.
+    #[error("suffix {0:?} is longer than 253 bytes or has a label longer than 63")]
     TooLong(String),
-    /// A TLD contained a character DNS does not allow.
-    #[error("TLD {0:?} contains an invalid character")]
+    /// A suffix contained a label DNS does not allow.
+    #[error("suffix {0:?} contains an invalid label")]
     Invalid(String),
     /// The list had no entries.
     #[error("the gTLD list is empty")]
@@ -140,9 +192,14 @@ mod tests {
     #[test]
     fn the_embedded_list_is_valid() {
         let list = GtldList::embedded().expect("the committed list parses");
-        assert!(list.len() >= 40, "a lookup should have a useful choice");
+        assert!(
+            list.len() >= 800,
+            "the committed list is Porkbun's full catalog"
+        );
         assert!(list.contains("com"));
         assert!(list.contains(".DEV"));
+        assert!(list.contains("co.uk"));
+        assert!(list.contains("com.au"));
         assert!(!list.contains("not-a-tld"));
         assert_eq!(list.iter().collect::<Vec<_>>(), {
             let mut sorted: Vec<_> = list.iter().collect();
@@ -152,18 +209,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_committed_text_shape() {
+        let list = GtldList::from_text("# a comment\n\ncom\n.co.uk\n  DEV  \n# another\n")
+            .expect("valid")
+            .iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(list, ["co.uk", "com", "dev"]);
+    }
+
+    #[test]
     fn normalizes_deduplicates_and_sorts() {
         let list = GtldList::new([
             "DEV".to_owned(),
             ".com".to_owned(),
             "com".to_owned(),
+            "CO.UK".to_owned(),
+            "co.uk".to_owned(),
             "io".to_owned(),
         ])
         .expect("valid")
         .iter()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-        assert_eq!(list, ["com", "dev", "io"]);
+        assert_eq!(list, ["co.uk", "com", "dev", "io"]);
     }
 
     #[test]
@@ -172,10 +241,12 @@ mod tests {
             GtldList::new([String::new()]),
             Err(GtldError::Empty)
         ));
-        assert!(matches!(
-            GtldList::new(["bad tld".to_owned()]),
-            Err(GtldError::Invalid(_))
-        ));
+        for bad in ["bad tld", "co..uk", "-co.uk", "co.uk-"] {
+            assert!(
+                matches!(GtldList::new([bad.to_owned()]), Err(GtldError::Invalid(_))),
+                "{bad} should be rejected"
+            );
+        }
         assert!(matches!(
             GtldList::new(Vec::new()),
             Err(GtldError::EmptyList)
@@ -183,13 +254,24 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_longest_known_suffix() {
+        let list =
+            GtldList::new(["com".to_owned(), "uk".to_owned(), "co.uk".to_owned()]).expect("valid");
+        assert_eq!(list.suffix_of("coffee.co.uk"), Some("co.uk"));
+        assert_eq!(list.suffix_of("a.b.co.uk."), Some("co.uk"));
+        assert_eq!(list.suffix_of("coffee.com"), Some("com"));
+        assert_eq!(list.suffix_of("coffee.unknown"), None);
+    }
+
+    #[test]
     fn crosses_every_tld() {
         let base = BaseName::parse("coffee").expect("valid");
-        let list = GtldList::new(["com".to_owned(), "dev".to_owned()]).expect("valid");
+        let list =
+            GtldList::new(["com".to_owned(), "dev".to_owned(), "co.uk".to_owned()]).expect("valid");
         let domains = list.domains(&base).expect("valid");
         assert_eq!(
             domains.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            ["coffee.com", "coffee.dev"]
+            ["coffee.co.uk", "coffee.com", "coffee.dev"]
         );
     }
 }

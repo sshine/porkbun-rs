@@ -134,6 +134,13 @@ impl Pipeline {
             .map(|tld| DomainName::new(base.clone(), tld))
             .collect::<Result<_, _>>()?;
         let names: Vec<String> = domains.iter().map(ToString::to_string).collect();
+        // `coffee.co.uk` has a two-label suffix; the API client can only
+        // infer the last label, so the pipeline keeps the suffix it chose and
+        // writes it back onto every row.
+        let tld_by_domain: HashMap<String, String> = domains
+            .iter()
+            .map(|domain| (domain.to_string(), domain.tld().to_owned()))
+            .collect();
 
         let prices = match self.prices.table().await {
             Ok(table) => table,
@@ -148,11 +155,7 @@ impl Pipeline {
 
         let mut to_check = Vec::new();
         for (name, delegation) in self.prefilter(&names).await {
-            let tld = name
-                .rsplit_once('.')
-                .map(|(_, tld)| tld)
-                .unwrap_or_default()
-                .to_owned();
+            let tld = tld_by_domain.get(&name).cloned().unwrap_or_default();
             match delegation {
                 Delegation::Delegated => {
                     let row = DomainResult::delegated(name, tld, now_epoch());
@@ -179,6 +182,9 @@ impl Pipeline {
 
         let mut rows = self.checker.check(to_check, priority).await?;
         for row in &mut rows {
+            if let Some(tld) = tld_by_domain.get(&row.domain) {
+                row.tld = tld.clone();
+            }
             fill_from_price_table(row, &prices);
             on_result(row);
         }
@@ -441,6 +447,45 @@ mod tests {
         assert_eq!(rows[0].registration.expect("registration").cents(), 973);
         assert_eq!(rows[0].renewal.expect("renewal").cents(), 1073);
         assert_eq!(rows[0].price_source, PriceSource::PricingTable);
+    }
+
+    #[tokio::test]
+    async fn a_multi_label_suffix_keeps_its_full_tld() {
+        let checker = Arc::new(FakeChecker::default());
+        let mut table = PriceTable::default();
+        table.pricing.insert(
+            "co.uk".to_owned(),
+            porkbun_core::TldPrice {
+                registration: Price::parse("7.50").ok(),
+                renewal: Price::parse("8.50").ok(),
+                transfer: None,
+                special_type: None,
+            },
+        );
+        let pipeline = Pipeline::new(
+            checker,
+            Arc::new(FakeNs {
+                delegated: Vec::new(),
+                unknown: Vec::new(),
+            }),
+            Arc::new(FakePrices { table }),
+            2,
+        );
+
+        let mut rows = Vec::new();
+        pipeline
+            .run(
+                "coffee",
+                &["co.uk".to_owned()],
+                Priority::Interactive,
+                |row| rows.push(row.clone()),
+            )
+            .await
+            .expect("pipeline");
+
+        assert_eq!(rows[0].domain, "coffee.co.uk");
+        assert_eq!(rows[0].tld, "co.uk");
+        assert_eq!(rows[0].registration.expect("registration").cents(), 750);
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ root="$(cd "$here/.." && pwd)"
 
 bin="${PORKBUN_WEB_BIN:-$root/target/debug/porkbun-web}"
 static="${PORKBUN_WEB_STATIC_ROOT:-$root/crates/porkbun-frontend/dist}"
-gtlds="${PORKBUN_WEB_GTLDS:-$root/config/gtlds.toml}"
+gtlds="${PORKBUN_WEB_GTLDS:-$root/config/gtlds.txt}"
 
 if [[ ! -x "$bin" ]]; then
   echo "porkbun-web is not built at $bin; run 'just e2e' or 'cargo build -p porkbun-web'" >&2

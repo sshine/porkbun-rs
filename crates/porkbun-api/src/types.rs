@@ -5,8 +5,11 @@
 //! new field must not make an old client fail to decode a response.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
-use porkbun_core::{DomainResult, DomainStatus, Price, PriceSource, PriceTable, TldPrice};
+use porkbun_core::{
+    DomainResult, DomainStatus, GtldList, Price, PriceSource, PriceTable, TldPrice,
+};
 use serde::{Deserialize, Serialize};
 
 /// The bulk availability request body. Credentials travel in headers.
@@ -308,10 +311,10 @@ impl BulkResponse {
             .map(|domain| {
                 let tld = tld_of(domain);
                 if let Some(answer) = self.domains.get(domain) {
-                    return answer.to_result(domain, tld, at);
+                    return answer.to_result(domain, &tld, at);
                 }
                 if let Some(entry) = invalid_by_name.get(domain.as_str()) {
-                    return DomainResult::invalid(domain.clone(), tld, at, entry.reason());
+                    return DomainResult::invalid(domain.clone(), tld.clone(), at, entry.reason());
                 }
                 let unresolved = self
                     .unresolved
@@ -320,7 +323,7 @@ impl BulkResponse {
                 if unresolved {
                     return DomainResult::unknown(
                         domain.clone(),
-                        tld,
+                        tld.clone(),
                         at,
                         "the registry did not answer; retry",
                     );
@@ -330,7 +333,7 @@ impl BulkResponse {
                 if missing.len() == 1 && unclaimed_invalid.len() == 1 {
                     let entry = unclaimed_invalid[0];
                     missing.clear();
-                    return DomainResult::invalid(domain.clone(), tld, at, entry.reason());
+                    return DomainResult::invalid(domain.clone(), tld.clone(), at, entry.reason());
                 }
                 DomainResult::unknown(
                     domain.clone(),
@@ -440,9 +443,22 @@ impl PricingResponse {
     }
 }
 
-/// The TLD of a domain, or an empty string when there is no dot.
-pub(crate) fn tld_of(domain: &str) -> &str {
-    domain.rsplit_once('.').map(|(_, tld)| tld).unwrap_or("")
+/// The longest known suffix of a domain.
+///
+/// The approved list is embedded in `porkbun-core`; if the domain ends in a
+/// suffix it does not know, the last label is the best available answer. A
+/// multi-label suffix such as `co.uk` is kept whole.
+pub(crate) fn tld_of(domain: &str) -> String {
+    static LIST: OnceLock<Option<GtldList>> = OnceLock::new();
+    let list = LIST.get_or_init(|| GtldList::embedded().ok());
+    if let Some(suffix) = list.as_ref().and_then(|list| list.suffix_of(domain)) {
+        return suffix.to_owned();
+    }
+    domain
+        .rsplit_once('.')
+        .map(|(_, tld)| tld)
+        .unwrap_or("")
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -520,6 +536,13 @@ mod tests {
         let response = bulk(r#"{"status":"SUCCESS","invalid":[{"reason":"not a domain"}]}"#);
         let rows = response.into_results(&["coffee.a".to_owned(), "coffee.b".to_owned()], 1);
         assert!(rows.iter().all(|row| row.status == DomainStatus::Unknown));
+    }
+
+    #[test]
+    fn a_multi_label_suffix_is_kept_whole() {
+        let response = bulk(r#"{"status":"SUCCESS","domains":{"coffee.co.uk":{"avail":"yes"}}}"#);
+        let rows = response.into_results(&["coffee.co.uk".to_owned()], 1);
+        assert_eq!(rows[0].tld, "co.uk");
     }
 
     #[test]

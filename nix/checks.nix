@@ -86,7 +86,7 @@
             FONTCONFIG_FILE = fontsConf;
             PORKBUN_WEB_BIN = "${self'.packages.porkbun-web}/bin/porkbun-web";
             PORKBUN_WEB_STATIC_ROOT = "${self'.packages.frontend}";
-            PORKBUN_WEB_GTLDS = "${../config/gtlds.toml}";
+            PORKBUN_WEB_GTLDS = "${../config/gtlds.txt}";
             SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
             CI = "1";
           }
@@ -114,11 +114,11 @@
               --set apiKeys.existingSecret=porkbun-rs-api-keys \
               > rendered.yaml
 
-            # The ConfigMap is generated from files/gtlds.toml. It must equal the
+            # The ConfigMap is generated from files/gtlds.txt. It must equal the
             # file the Rust crate embeds, not merely parse.
-            yq -r 'select(.kind == "ConfigMap") | .data."gtlds.toml"' rendered.yaml \
-              > rendered-gtlds.toml
-            diff -u ${../config/gtlds.toml} rendered-gtlds.toml
+            yq -r 'select(.kind == "ConfigMap") | .data."gtlds.txt"' rendered.yaml \
+              > rendered-gtlds.txt
+            diff -u ${../config/gtlds.txt} rendered-gtlds.txt
 
             kubeconform -strict -summary \
               -schema-location '${schemaDir}/{{.ResourceKind}}{{.KindSuffix}}.json' \
@@ -127,7 +127,7 @@
           '';
 
       configSync = pkgs.runCommand "porkbun-rs-config-sync" { } ''
-        cmp ${../config/gtlds.toml} ${../deploy/helm/porkbun-rs/files/gtlds.toml}
+        cmp ${../config/gtlds.txt} ${../deploy/helm/porkbun-rs/files/gtlds.txt}
         touch $out
       '';
 
@@ -144,7 +144,7 @@
             nativeBuildInputs = [ self'.packages.porkbund ];
           }
           ''
-            porkbund --check-config --gtlds=${../config/gtlds.toml}
+            porkbund --check-config --gtlds=${../config/gtlds.txt}
             touch $out
           '';
 
@@ -156,7 +156,7 @@
           }
           ''
             porkbun-web --check-config \
-              --gtlds=${../config/gtlds.toml} \
+              --gtlds=${../config/gtlds.txt} \
               --static-root=${self'.packages.frontend} \
               --daemon-url=http://127.0.0.1:8080
             touch $out
