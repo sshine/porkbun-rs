@@ -1,0 +1,53 @@
+[package]
+name = "porkbun-web"
+description = "The Porkbun lookup web service and its Leptos WASM bundle"
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "porkbun-web"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The web service needs the gTLD list and the shared result types, not DNS.
+porkbun-core = { workspace = true, default-features = false }
+
+axum = { workspace = true, features = ["http1", "json", "tokio"] }
+clap = { workspace = true, features = [
+  "derive",
+  "env",
+  "error-context",
+  "help",
+  "std",
+  "usage",
+] }
+reqwest = { workspace = true, features = ["json", "rustls"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = [
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "time",
+] }
+tower-http = { workspace = true, features = ["fs", "set-header", "trace"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = [
+  "env-filter",
+  "fmt",
+  "std",
+] }
+url = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }
+wiremock = { workspace = true }

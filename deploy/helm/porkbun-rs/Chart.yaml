@@ -1,0 +1,13 @@
+apiVersion: v2
+name: porkbun-rs
+description: Porkbun domain availability lookup daemon and web service
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - porkbun
+  - domains
+  - availability
+home: https://github.com/sshine/porkbun-rs
+sources:
+  - https://github.com/sshine/porkbun-rs

@@ -1,0 +1,35 @@
+[package]
+name = "porkbun-core"
+description = "Domain, gTLD, price and delegation types shared by the Porkbun toolkit"
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["dns"]
+# The NS pre-filter. The browser-side crate disables this so the frontend
+# depends on the shared types and sorting without pulling in Tokio or DNS.
+dns = ["dep:async-trait", "dep:hickory-resolver", "dep:tokio", "dep:tracing"]
+
+[dependencies]
+async-trait = { workspace = true, optional = true }
+hickory-resolver = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive", "std"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, optional = true, features = ["time"] }
+toml = { workspace = true, features = ["parse", "display", "serde"] }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = [
+  "macros",
+  "rt-multi-thread",
+  "test-util",
+] }

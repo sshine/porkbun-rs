@@ -1,0 +1,11 @@
+porkbun-rs is running.
+
+The web service is {{ include "porkbun-rs.fullname" . }} on port {{ .Values.service.webPort }}.
+The daemon is {{ include "porkbun-rs.daemonService" . }} on port {{ .Values.service.daemonPort }}.
+
+The chart expects a Secret named {{ .Values.apiKeys.existingSecret | default "<apiKeys.existingSecret>" }}
+with the keys {{ .Values.apiKeys.apiKeyKey }} and {{ .Values.apiKeys.secretApiKeyKey }}.
+It never holds the values itself.
+
+The gTLD list is the ConfigMap {{ include "porkbun-rs.gtldsConfigMap" . }}, rendered from
+files/gtlds.toml. The frontend can only read what that ConfigMap supplies.

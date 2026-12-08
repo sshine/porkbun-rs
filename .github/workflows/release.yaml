@@ -1,0 +1,50 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v0.1.0"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build the chart and image
+        run: |
+          set -euo pipefail
+          nix build .#chart --print-out-paths > chart-path
+          nix build .#image --print-out-paths > image-path
+
+      - name: Publish to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          export CHART_DIR="$(cat chart-path)"
+          export IMAGE_SCRIPT="$(cat image-path)"
+          nix shell nixpkgs#kubernetes-helm nixpkgs#skopeo -c bash -euo pipefail -c '
+            echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            helm push "$(find "$CHART_DIR" -name "*.tgz")" oci://ghcr.io/sshine/charts
+            echo "$GITHUB_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            "$IMAGE_SCRIPT" | skopeo copy docker-archive:/dev/stdin "docker://ghcr.io/sshine/porkbun-rs:${VERSION#v}"
+          '

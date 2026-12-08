@@ -1,0 +1,42 @@
+[package]
+name = "porkbun-frontend"
+description = "The Porkbun lookup frontend: Leptos CSR compiled to WebAssembly"
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# A wasm32-only crate: built with --target wasm32-unknown-unknown and wired up
+# by wasm-bindgen. Every host-side command in the workspace excludes it.
+[[bin]]
+name = "porkbun-frontend"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+porkbun-core = { workspace = true, default-features = false }
+
+console_error_panic_hook = "0.1.7"
+gloo-net = { workspace = true, features = ["http", "json"] }
+gloo-timers = { workspace = true, features = ["futures"] }
+js-sys = "0.3.77"
+leptos = { workspace = true, features = ["csr"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+
+[dependencies.web-sys]
+version = "0.3.77"
+features = [
+  "Document",
+  "Element",
+  "Event",
+  "HtmlInputElement",
+  "KeyboardEvent",
+  "Window",
+]

@@ -1,0 +1,18 @@
+{{- if .Values.daemon.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "porkbun-rs.fullname" . }}-data
+  labels:
+    {{- include "porkbun-rs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  accessModes:
+    - {{ .Values.daemon.persistence.accessMode }}
+  {{- with .Values.daemon.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.daemon.persistence.size }}
+{{- end }}

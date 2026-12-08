@@ -1,0 +1,34 @@
+{{- if .Values.daemon.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "porkbun-rs.fullname" . }}-daemon
+  labels:
+    {{- include "porkbun-rs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  # One replica owns the queue and the database. A drain may evict it because
+  # the jobs are persisted; the PDB is here so a drain is deliberate rather
+  # than a surprise, and so it names the workload.
+  maxUnavailable: {{ .Values.daemon.pdb.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "porkbun-rs.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: daemon
+{{- end }}
+---
+{{- if .Values.web.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "porkbun-rs.fullname" . }}-web
+  labels:
+    {{- include "porkbun-rs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  minAvailable: {{ .Values.web.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "porkbun-rs.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: web
+{{- end }}

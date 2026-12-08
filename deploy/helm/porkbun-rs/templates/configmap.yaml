@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "porkbun-rs.gtldsConfigMap" . }}
+  labels:
+    {{- include "porkbun-rs.labels" . | nindent 4 }}
+data:
+  # The same file as config/gtlds.toml. A test keeps them byte-identical; the
+  # frontend may only read what this ConfigMap supplies.
+  {{ .Values.gtlds.fileName }}: |-
+{{ .Files.Get "files/gtlds.toml" | indent 4 }}

@@ -1,0 +1,5 @@
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+# The Leptos frontend builds for the browser; the rest for the host.
+targets = ["wasm32-unknown-unknown"]

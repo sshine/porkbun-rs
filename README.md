@@ -1,0 +1,155 @@
+# porkbun-rs
+
+A domain-availability toolkit for the [Porkbun API v3][api]: a typed async
+client, a persistent lookup daemon, a web service, and a Leptos frontend.
+
+The short version: enter a base name, see every approved TLD with availability,
+registration price, renewal price and the status Porkbun actually reported.
+
+## The pieces
+
+| Path | What it is |
+| --- | --- |
+| `crates/porkbun-core` | Domain, gTLD, price and result types; client-side sorting; the NS pre-filter. No HTTP. |
+| `crates/porkbun-api` | The async Porkbun client, its bounded priority queue, the rate limiter, retries and the price cache. |
+| `crates/porkbund` | The daemon: persisted jobs, the NS pre-filter, the Porkbun pipeline, an internal JSON API and Prometheus metrics. |
+| `crates/porkbun-web` | Axum web service: serves the Leptos bundle, proxies lookups to the daemon, exposes the gTLD list and proxies metrics. |
+| `crates/porkbun-frontend` | Leptos 0.8 CSR, compiled to WebAssembly and served as static files. |
+| `deploy/helm/porkbun-rs` | The chart: daemon, web service, Services, the gTLD ConfigMap, probes, resources and PDBs. It never holds a secret. |
+| `e2e` | Playwright suite against the real web service and a deterministic fixture daemon. |
+| `config/gtlds.toml` | The single source of truth for the approved list; also shipped as a ConfigMap. |
+
+The daemon is the only process that talks to Porkbun. The web service submits a
+job and polls it, which is what keeps one rate limiter authoritative for the
+whole account. The client queue lives in `porkbun-api`, so the daemon, tests and
+any future caller share the same batching and pacing.
+
+## The verified Porkbun limits
+
+The spec this project was built from said “200 requests per minute”. The
+[current Porkbun OpenAPI spec][spec] (v3.121 at the time of writing) says
+something more precise, and the client models what the server documents rather
+than the shorthand:
+
+- **Bulk** `POST /domain/checkDomain`: **200 domains per 60 seconds per
+  account**, counted in **domains**, max 25 per call, in its own bucket.
+  `x-ratelimit` says: `"requests": 200, "window": 60, "scope": "account", "note": "Counted in DOMAINS, not requests, in its own bucket … Max 25 domains per call."`
+- **Single** `POST /domain/checkDomain/{domain}`: **10 checks per 10 seconds**
+  per account, in a separate bucket.
+- **Sustained bulk checking**: an account that checks ~1,800 names over three
+  hours while registering little of what it checks gets **50 names per 5
+  minutes** for 24 hours. The server reports this as
+  `RATE_LIMIT_EXCEEDED` with `reason: "SUSTAINED_BULK_CHECKING"` and a
+  `retryAfter`. The client turns that bucket on when it sees it; it is off by
+  default so normal use is not capped at 600 names an hour.
+- Responses carry `X-RateLimit-Limit`, `-Remaining`, `-Reset`, `-Window` and
+  `-Mode`, plus `Retry-After` on a 429. The limiter reads all of them, and keys
+  its cost on `limits.countedIn` (or `X-RateLimit-Mode`) when present.
+
+The bulk endpoint is the one the queue uses, even for one name: 25 names per
+request is materially less work for Porkbun, and the budget is counted in
+domains either way. The defaults are configurable (`--bulk-limit`,
+`--bulk-window`, `--single-limit`, `--single-window`), and the limiter updates
+itself from the server's answer.
+
+Sources:
+
+- [Porkbun API documentation][api]
+- [OpenAPI spec][spec] — the `x-ratelimit` vendor extension on the two
+  `checkDomain` operations
+- [Flat reference][llms] — the Rate limiting section
+
+## The pipeline
+
+1. **Candidates.** A validated single label is crossed with `config/gtlds.toml`.
+   A full domain is rejected: the frontend may not add a TLD.
+1. **NS pre-filter.** A name with NS records is delegated and therefore taken.
+   It is stored as taken with `price_source: ns_delegation` and never reaches
+   Porkbun. NXDOMAIN and “no NS” pass through. SERVFAIL and timeouts are
+   retried and then passed through as unknown — never classified as available.
+   The recursive answer is confirmed at the TLD's authoritative nameservers
+   where they can be reached.
+1. **Porkbun.** Surviving names are enqueued through the client queue, which
+   coalesces them into batches of up to 25 and paces them against the limiter.
+   Porkbun remains the final authority.
+1. **Persist and expose.** Results carry a timestamp and a price source:
+   `porkbun_check`, `pricing_table` (the public fallback), `ns_delegation`, or
+   `none`.
+
+Porkbun's `invalid` array is a distinct outcome, not an error and not
+“unavailable”. `unresolved` (the registry did not answer) and a missing entry
+are also distinct, and are reported as `unknown`.
+
+## Running it
+
+```console
+$ nix develop
+$ secretspec config global init          # once
+$ secretspec set PORKBUN_API_KEY
+$ secretspec set PORKBUN_SECRET_API_KEY
+$ just run-daemon                        # credentials only for this command
+$ just run-web                           # in another shell
+```
+
+`just run-daemon` injects the two credentials through `secretspec run`; they
+are never written to a file, a log or the Nix store. The web service needs no
+Porkbun credentials because it never calls Porkbun.
+
+Or run the whole check suite:
+
+```console
+$ just ci            # fmt, clippy, tests, chart render/validate
+$ just flake-check   # nix flake check, including the Playwright suite
+```
+
+## Tests
+
+- **Unit:** request building, prices, sorting, the weighted sliding-window
+  limiter (with Tokio's paused clock), backoff, queue ordering, priority,
+  starvation, bounded capacity, shutdown, the gTLD model and the NS classifier.
+- **Mocked HTTP:** every endpoint used, including 429 with `Retry-After`, 5xx
+  retries, error envelopes with HTTP 200, malformed JSON, `invalid` and
+  `unresolved`, duplicate removal, 25-name batching and the cached public
+  price table.
+- **Queue:** coalescing, the 25-name ceiling, interactive-before-batch, batch
+  promotion after the starvation grace, drain-on-shutdown, snapshots and
+  backpressure.
+- **Live:** `crates/porkbun-api/tests/live.rs`, `#[ignore]`d, using `ping` and
+  `pricing/get` only. Run with `just live-test`. No bulk checks in CI.
+- **Browser:** `just e2e`, Playwright from Nix with `PLAYWRIGHT_BROWSERS_PATH`,
+  no runtime download. See `e2e/README.md`.
+
+The reference repositories do not measure coverage; neither does this one.
+
+## Helm and the cluster
+
+The chart is published as an OCI artifact and vendored into the cluster by its
+`charts.toml`. It renders a daemon Deployment with a ReadWriteOnce SQLite
+volume, a web Deployment, ClusterIP Services, the gTLD ConfigMap, probes,
+resource limits, and PodDisruptionBudgets. The API keys are a `secretKeyRef`
+to an existing Secret; the chart never contains values.
+
+`helm template` and `kubeconform` run in `just chart-check` and in
+`nix flake check`; the same check extracts the rendered ConfigMap and compares
+it byte-for-byte with `config/gtlds.toml`.
+
+## Known limits and deliberate choices
+
+- One daemon replica. SQLite on a ReadWriteOnce volume, with `Recreate`; jobs
+  are persisted and `running` ones are requeued on startup. More replicas need
+  a shared database and a distributed limiter, which is a different design.
+- ASCII labels only. IDNs and non-ASCII TLDs are not accepted yet; the Porkbun
+  response's `idnLanguages` is parsed but not surfaced.
+- The price fallback table is refreshed lazily, with a six-hour TTL, and a
+  stale table is preferred to an empty price column when refresh fails.
+- Availability checks are reads; retrying one is safe. Writes are not part of
+  this toolkit, and the client has no method that would retry one.
+
+## License
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+[api]: https://porkbun.com/api/json/v3/documentation
+[llms]: https://porkbun.com/llms-full.txt
+[spec]: https://porkbun.com/api/json/v3/spec

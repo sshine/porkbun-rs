@@ -1,0 +1,45 @@
+# Rust
+/target/
+
+# Nix
+/.direnv/
+/result
+/result-*
+/hk.pkl
+/image
+/image.tar.gz
+
+# Helm
+/dist/
+
+# Local runtime state
+/.data/
+*.db
+*.db-shm
+*.db-wal
+
+# Frontend build output
+/crates/porkbun-frontend/dist/
+
+# End-to-end run artifacts
+/.e2e/
+/e2e/test-results/
+/e2e/playwright-report/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+
+# Editor backups
+*~
+
+# Agentic
+.claude/*
+!.claude/skills/
+!.claude/agents/
+.playwright-mcp/

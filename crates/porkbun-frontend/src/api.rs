@@ -1,0 +1,65 @@
+//! The browser's calls to the web service.
+
+use gloo_net::http::Request;
+use serde_json::json;
+
+use crate::model::{Gtlds, JobView};
+
+async fn decode<T: serde::de::DeserializeOwned>(
+    response: gloo_net::http::Response,
+) -> Result<T, String> {
+    if !(200..300).contains(&response.status()) {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_else(|_| String::new());
+        let message = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| {
+                if text.is_empty() {
+                    format!("the server answered HTTP {status}")
+                } else {
+                    text
+                }
+            });
+        return Err(message);
+    }
+    response
+        .json::<T>()
+        .await
+        .map_err(|error| format!("could not read the server's answer: {error}"))
+}
+
+/// The approved TLD list.
+pub async fn gtlds() -> Result<Vec<String>, String> {
+    let response = Request::get("/api/gtlds")
+        .send()
+        .await
+        .map_err(|error| format!("could not reach the server: {error}"))?;
+    decode::<Gtlds>(response).await.map(|gtlds| gtlds.tlds)
+}
+
+/// Submits an interactive lookup.
+pub async fn create_lookup(base: &str) -> Result<JobView, String> {
+    let response = Request::post("/api/lookup")
+        .header("Content-Type", "application/json")
+        .json(&json!({ "base": base }))
+        .map_err(|error| format!("could not encode the request: {error}"))?
+        .send()
+        .await
+        .map_err(|error| format!("could not reach the server: {error}"))?;
+    decode::<JobView>(response).await
+}
+
+/// Reads a job's current state.
+pub async fn get_lookup(id: &str) -> Result<JobView, String> {
+    let response = Request::get(&format!("/api/lookup/{id}"))
+        .send()
+        .await
+        .map_err(|error| format!("could not reach the server: {error}"))?;
+    decode::<JobView>(response).await
+}
