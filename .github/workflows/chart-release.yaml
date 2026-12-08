@@ -1,0 +1,39 @@
+name: chart-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.1.0"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build the chart
+        run: nix build .#chart --print-out-paths > chart-path
+
+      - name: Publish the chart to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          export CHART_DIR="$(cat chart-path)"
+          nix shell nixpkgs#kubernetes-helm -c bash -euo pipefail -c '
+            echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            helm push "$(find "$CHART_DIR" -name "*.tgz")" oci://ghcr.io/sshine/charts
+          '
