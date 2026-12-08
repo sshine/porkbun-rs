@@ -2,6 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "porkbun-rs.gtldsConfigMap" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "porkbun-rs.labels" . | nindent 4 }}
 data:
