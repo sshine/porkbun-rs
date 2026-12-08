@@ -179,12 +179,31 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
             context: format!("could not bind {}", args.bind),
             source,
         })?;
+    let health_listener = TcpListener::bind(&args.health_bind)
+        .await
+        .map_err(|source| StartupError::Io {
+            context: format!("could not bind {}", args.health_bind),
+            source,
+        })?;
     tracing::info!(
         bind = %args.bind,
+        health = %args.health_bind,
         database = %args.database.display(),
         priority = ?Priority::Interactive,
         "serving"
     );
+
+    // The chart probes the health port and the web proxies metrics on the
+    // main port. Serving the same router on both is the least surprising way
+    // to keep that true; the health port is not exposed by a Service.
+    let health_handle = tokio::spawn({
+        let app = api::router(state.clone());
+        async move {
+            if let Err(error) = axum::serve(health_listener, app).await {
+                tracing::error!(error = %error, "health listener failed");
+            }
+        }
+    });
 
     let result = axum::serve(listener, api::router(state))
         .with_graceful_shutdown(async move {
@@ -194,6 +213,7 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
         .await
         .map_err(StartupError::Serve);
 
+    health_handle.abort();
     if tokio::time::timeout(Duration::from_secs(60), &mut worker_handle)
         .await
         .is_err()

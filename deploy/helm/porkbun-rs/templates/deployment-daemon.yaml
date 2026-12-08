@@ -90,6 +90,7 @@ spec:
           command: ["/bin/porkbund"]
           args:
             - --bind=0.0.0.0:{{ .Values.daemon.port }}
+            - --health-bind=0.0.0.0:{{ .Values.daemon.healthPort }}
             - --database=/var/lib/porkbun-rs/porkbun.db
             - --gtlds={{ $gtlds }}
             - --dns-resolver={{ .Values.daemon.dnsResolvers }}

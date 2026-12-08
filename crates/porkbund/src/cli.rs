@@ -16,6 +16,10 @@ pub struct Args {
     #[arg(long, env = "PORKBUND_BIND", default_value = "0.0.0.0:8080")]
     pub bind: String,
 
+    /// Address for the health listener used by Kubernetes probes.
+    #[arg(long, env = "PORKBUND_HEALTH_BIND", default_value = "0.0.0.0:9090")]
+    pub health_bind: String,
+
     /// SQLite database path.
     #[arg(
         long,
@@ -24,7 +28,8 @@ pub struct Args {
     )]
     pub database: PathBuf,
 
-    /// The gTLD list TOML. Falls back to the embedded copy when omitted.
+    /// The suffix list (text, or TOML for compatibility). Falls back to the
+    /// embedded copy when omitted.
     #[arg(long, env = "PORKBUND_GTLDS")]
     pub gtlds: Option<PathBuf>,
 
