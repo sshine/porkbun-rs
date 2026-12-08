@@ -111,6 +111,8 @@ $ just flake-check   # nix flake check, including the Playwright suite
   retries, error envelopes with HTTP 200, malformed JSON, `invalid` and
   `unresolved`, duplicate removal, 25-name batching and the cached public
   price table.
+- **Load-shaped:** ten names, a five-domain budget, a mocked server and a
+  paused clock; two batches of five, and the second waits a full window.
 - **Queue:** coalescing, the 25-name ceiling, interactive-before-batch, batch
   promotion after the starvation grace, drain-on-shutdown, snapshots and
   backpressure.
