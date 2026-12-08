@@ -46,7 +46,11 @@ impl Worker {
     /// the next restart to requeue anyway.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         let mut running = JoinSet::new();
-        let semaphore = Arc::new(Semaphore::new(self.max_concurrent));
+        // Separate slots, so a batch job cannot occupy the last one an
+        // interactive lookup needs. Batch is the bounded resource; the
+        // interactive cap still keeps a flood from spawning without limit.
+        let batch_slots = Arc::new(Semaphore::new(self.max_concurrent));
+        let interactive_slots = Arc::new(Semaphore::new(self.max_concurrent * 4));
 
         loop {
             while let Some(joined) = running.try_join_next() {
@@ -60,7 +64,11 @@ impl Worker {
 
             match self.store.claim_next() {
                 Ok(Some(job)) => {
-                    let permit = match Arc::clone(&semaphore).acquire_owned().await {
+                    let slots = match job.priority {
+                        porkbun_api::Priority::Interactive => Arc::clone(&interactive_slots),
+                        porkbun_api::Priority::Batch => Arc::clone(&batch_slots),
+                    };
+                    let permit = match slots.acquire_owned().await {
                         Ok(permit) => permit,
                         Err(_) => break,
                     };

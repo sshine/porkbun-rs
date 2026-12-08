@@ -24,11 +24,12 @@ job and polls it, which is what keeps one rate limiter authoritative for the
 whole account. The client queue lives in `porkbun-api`, so the daemon, tests and
 any future caller share the same batching and pacing.
 
-The worker runs up to four jobs concurrently, so an interactive lookup reaches
-the queue while a batch job is still walking its TLDs. At the claim level,
-interactive jobs go first, but a batch job older than 30 seconds is promoted so
-a steady stream of web lookups cannot starve it. Within Porkbun's budget, the
-client queue gives interactive checks the same protection.
+The worker gives batch and interactive jobs separate concurrency slots, so an
+interactive lookup reaches the queue while a batch job is still walking its
+TLDs. At the claim level, interactive jobs go first, but a batch job older than
+30 seconds is promoted so a steady stream of web lookups cannot starve it.
+Within Porkbun's budget, the client queue gives interactive checks the same
+protection.
 
 ## The verified Porkbun limits
 
