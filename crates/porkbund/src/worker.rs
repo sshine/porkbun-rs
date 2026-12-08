@@ -3,37 +3,73 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, Semaphore, watch};
+use tokio::task::JoinSet;
 
 use crate::pipeline::Pipeline;
 use crate::store::{Job, JobState, Store};
 
 /// The job consumer.
+#[derive(Clone)]
 pub struct Worker {
     store: Arc<Store>,
     pipeline: Arc<Pipeline>,
     notify: Arc<Notify>,
+    max_concurrent: usize,
 }
 
 impl Worker {
     /// Builds a worker around the store, pipeline and wake-up signal.
-    pub fn new(store: Arc<Store>, pipeline: Arc<Pipeline>, notify: Arc<Notify>) -> Self {
+    pub fn new(
+        store: Arc<Store>,
+        pipeline: Arc<Pipeline>,
+        notify: Arc<Notify>,
+        max_concurrent: usize,
+    ) -> Self {
         Self {
             store,
             pipeline,
             notify,
+            max_concurrent: max_concurrent.max(1),
         }
     }
 
     /// Runs until `shutdown` flips or the sender drops.
     ///
+    /// Jobs run concurrently, bounded by `max_concurrent`. That is what lets
+    /// an interactive job reach the client queue while a batch job is still
+    /// walking its TLDs; the queue itself gives the interactive checks their
+    /// priority within the Porkbun budget.
+    ///
     /// A job already in progress is allowed to finish: the pipeline's writes
     /// are idempotent, and abandoning it would leave a row marked running for
     /// the next restart to requeue anyway.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
+        let mut running = JoinSet::new();
+        let semaphore = Arc::new(Semaphore::new(self.max_concurrent));
+
         loop {
+            while let Some(joined) = running.try_join_next() {
+                if let Err(error) = joined {
+                    tracing::error!(error = %error, "a job task panicked");
+                }
+            }
+            if *shutdown.borrow() {
+                break;
+            }
+
             match self.store.claim_next() {
-                Ok(Some(job)) => self.process(job).await,
+                Ok(Some(job)) => {
+                    let permit = match Arc::clone(&semaphore).acquire_owned().await {
+                        Ok(permit) => permit,
+                        Err(_) => break,
+                    };
+                    let worker = self.clone();
+                    running.spawn(async move {
+                        let _permit = permit;
+                        worker.process(job).await;
+                    });
+                }
                 Ok(None) => {
                     tokio::select! {
                         () = self.notify.notified() => {}
@@ -42,12 +78,25 @@ impl Worker {
                                 break;
                             }
                         }
+                        Some(joined) = running.join_next(), if !running.is_empty() => {
+                            if let Err(error) = joined {
+                                tracing::error!(error = %error, "a job task panicked");
+                            }
+                        }
                     }
                 }
                 Err(error) => {
                     tracing::error!(error = %error, "could not claim a job");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
+            }
+        }
+
+        // Let in-flight jobs finish. The HTTP server has already stopped
+        // accepting requests, so nothing new is being enqueued.
+        while let Some(joined) = running.join_next().await {
+            if let Err(error) = joined {
+                tracing::error!(error = %error, "a job task panicked");
             }
         }
         tracing::info!("job worker stopped");

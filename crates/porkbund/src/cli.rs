@@ -86,6 +86,11 @@ pub struct Args {
     #[arg(long, env = "PORKBUND_QUEUE_CAPACITY", default_value_t = 1_024)]
     pub queue_capacity: usize,
 
+    /// Jobs the worker runs concurrently. Interactive lookups get a slot as
+    /// soon as one frees, and the client queue prioritises their checks.
+    #[arg(long, env = "PORKBUND_MAX_CONCURRENT_JOBS", default_value_t = 4)]
+    pub max_jobs: usize,
+
     /// How long a partial batch waits for more names, in milliseconds.
     #[arg(long, env = "PORKBUND_QUEUE_LINGER_MS", default_value_t = 50)]
     pub queue_linger_ms: u64,

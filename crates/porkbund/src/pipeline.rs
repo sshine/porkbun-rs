@@ -444,6 +444,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_job_priority_reaches_the_porkbun_queue() {
+        let checker = Arc::new(FakeChecker::default());
+        let pipeline = Pipeline::new(
+            checker.clone(),
+            Arc::new(FakeNs {
+                delegated: Vec::new(),
+                unknown: Vec::new(),
+            }),
+            Arc::new(FakePrices {
+                table: PriceTable::default(),
+            }),
+            2,
+        );
+
+        pipeline
+            .run("coffee", &tlds(), Priority::Interactive, |_| {})
+            .await
+            .expect("pipeline");
+        let calls = checker.calls.lock().expect("uncontended").clone();
+        assert_eq!(calls[0].1, Priority::Interactive);
+    }
+
+    #[tokio::test]
     async fn an_invalid_base_name_fails_before_any_lookup() {
         let checker = Arc::new(FakeChecker::default());
         let pipeline = Pipeline::new(

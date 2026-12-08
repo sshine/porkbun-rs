@@ -108,6 +108,9 @@ pub struct JobCounts {
     pub failed: u64,
 }
 
+/// Seconds a batch job may wait behind interactive work before it is promoted.
+const BATCH_STARVATION_GRACE: i64 = 30;
+
 /// A SQLite-backed store. Cheap to clone: clones share one connection behind
 /// a mutex.
 #[derive(Clone)]
@@ -229,19 +232,28 @@ impl Store {
     }
 
     /// Claims the highest-priority queued job, moving it to `running`.
+    ///
+    /// Interactive jobs go first, but a batch job older than
+    /// [`BATCH_STARVATION_GRACE`] is promoted: a steady stream of web lookups
+    /// must not keep a queued batch job waiting forever.
     pub fn claim_next(&self) -> Result<Option<Job>, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(StoreError::Sqlite)?;
+        let batch_cutoff = now_epoch().saturating_sub(BATCH_STARVATION_GRACE);
         let job = tx
             .query_row(
                 "SELECT id, base, tlds, state, priority, total, completed, error,
                         created_at, updated_at
                  FROM jobs
                  WHERE state = 'queued'
-                 ORDER BY CASE priority WHEN 'interactive' THEN 0 ELSE 1 END,
-                          created_at ASC
+                 ORDER BY CASE
+                     WHEN priority = 'batch' AND created_at <= ?1 THEN 0
+                     WHEN priority = 'interactive' THEN 1
+                     ELSE 2
+                 END,
+                 created_at ASC
                  LIMIT 1",
-                [],
+                params![batch_cutoff],
                 row_to_job,
             )
             .optional()
@@ -562,6 +574,28 @@ mod tests {
         let claimed = store.claim_next().expect("claim").expect("a job");
         assert_eq!(claimed.id, interactive.id);
         assert_eq!(claimed.priority, Priority::Interactive);
+    }
+
+    #[test]
+    fn an_old_batch_job_is_promoted_past_interactive_work() {
+        let store = Store::in_memory().expect("store");
+        let batch = store
+            .enqueue(job("batch", Priority::Batch))
+            .expect("enqueue");
+        // Age the batch job past the starvation grace.
+        store
+            .conn()
+            .execute(
+                "UPDATE jobs SET created_at = created_at - 31 WHERE id = ?1",
+                params![batch.id],
+            )
+            .expect("age the batch job");
+        store
+            .enqueue(job("interactive", Priority::Interactive))
+            .expect("enqueue");
+        let claimed = store.claim_next().expect("claim").expect("a job");
+        assert_eq!(claimed.id, batch.id);
+        assert_eq!(claimed.priority, Priority::Batch);
     }
 
     #[test]

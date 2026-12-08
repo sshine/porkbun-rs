@@ -150,7 +150,12 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
 
     let notify = Arc::new(Notify::new());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let worker = Worker::new(Arc::clone(&store), pipeline, Arc::clone(&notify));
+    let worker = Worker::new(
+        Arc::clone(&store),
+        pipeline,
+        Arc::clone(&notify),
+        args.max_jobs,
+    );
     let mut worker_handle = tokio::spawn(worker.run(shutdown_rx));
 
     let state = api::AppState {
