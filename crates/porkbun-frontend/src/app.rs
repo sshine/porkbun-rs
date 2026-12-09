@@ -1,5 +1,12 @@
-//! The single page: a base-name form, a live status line, and a results
-//! table whose sorting never calls the server again.
+//! The single page: a base name, the suffixes to search, and a results table
+//! whose sorting never calls the server again.
+//!
+//! The suffix pool arrives once from `GET /api/tlds`. The two log-scale
+//! sliders narrow what the "Add gTLDs" panel offers, but never remove a suffix
+//! that is already selected: a selection is changed by clicking a pill's ×.
+//! Only the selection is stored, and only after the cookie banner is accepted.
+
+use std::collections::HashSet;
 
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
@@ -7,29 +14,134 @@ use leptos::task::spawn_local;
 use porkbun_core::{DomainStatus, Price, PriceSource, SortMode, sort_results};
 
 use crate::api;
-use crate::model::JobView;
+use crate::cookie;
+use crate::model::{JobView, TldPrice};
 
+/// The suffixes a first visit searches.
+const DEFAULT_TLDS: [&str; 3] = ["com", "net", "org"];
+
+/// Slider positions run from 0 to this, mapped logarithmically onto prices.
+const SLIDER_STEPS: u16 = 1_000;
+
+/// How many bars each histogram draws.
+const HISTOGRAM_BARS: usize = 40;
+
+/// The mount point of the page.
 #[component]
 pub fn App() -> impl IntoView {
+    let stored = cookie::read_selection();
+    let (consent, set_consent) = signal(stored.is_some());
+    let (selected, set_selected) = signal(stored.unwrap_or_else(default_selection));
     let (base, set_base) = signal(String::new());
     let (job, set_job) = signal(None::<JobView>);
     let (error, set_error) = signal(None::<String>);
     let (loading, set_loading) = signal(false);
-    let (sort, set_sort) = signal(SortMode::Default);
-    let (tld_count, set_tld_count) = signal(0_usize);
+    let (sort, set_sort) = signal(SortMode::default());
+    let (pool, set_pool) = signal(Vec::<TldPrice>::new());
+    let (filter_open, set_filter_open) = signal(false);
+    let (first_pos, set_first_pos) = signal(SLIDER_STEPS);
+    let (renew_pos, set_renew_pos) = signal(SLIDER_STEPS);
 
     spawn_local(async move {
-        if let Ok(tlds) = api::gtlds().await {
-            set_tld_count.set(tlds.len());
+        if let Ok(entries) = api::tlds().await {
+            let known: HashSet<String> = entries.iter().map(|entry| entry.tld.clone()).collect();
+            let mut kept: Vec<String> = selected
+                .get_untracked()
+                .into_iter()
+                .filter(|tld| known.contains(tld))
+                .collect();
+            if kept.is_empty() {
+                kept = default_selection();
+            }
+            kept.retain(|tld| known.contains(tld));
+            set_selected.set(kept);
+            set_pool.set(entries);
         }
     });
 
-    // One dataset, sorted in the browser. Changing `sort` re-renders this
-    // memo and touches no network.
+    // The price range each slider spans, from the pool itself.
+    let first_range = Memo::new(move |_| {
+        let cents: Vec<u64> = pool
+            .get()
+            .iter()
+            .filter_map(TldPrice::registration_cents)
+            .collect();
+        range(&cents)
+    });
+    let renew_range = Memo::new(move |_| {
+        let cents: Vec<u64> = pool
+            .get()
+            .iter()
+            .filter_map(TldPrice::renewal_cents)
+            .collect();
+        range(&cents)
+    });
+
+    let first_limit = Memo::new(move |_| {
+        let (min, max) = first_range.get();
+        price_at(first_pos.get(), min, max)
+    });
+    let renew_limit = Memo::new(move |_| {
+        let (min, max) = renew_range.get();
+        price_at(renew_pos.get(), min, max)
+    });
+
+    // The histogram shows the cumulative count caught by the slider at each
+    // position, with a logarithmic height so one $2,575 suffix cannot flatten
+    // the hundreds below $50.
+    let first_histogram = Memo::new(move |_| {
+        let entries: Vec<Option<u64>> = pool
+            .get()
+            .iter()
+            .map(TldPrice::registration_cents)
+            .collect();
+        histogram(&entries, first_range.get())
+    });
+    let renew_histogram = Memo::new(move |_| {
+        let entries: Vec<Option<u64>> = pool.get().iter().map(TldPrice::renewal_cents).collect();
+        histogram(&entries, renew_range.get())
+    });
+
+    // What the "Add gTLDs" panel offers at the current slider positions.
+    let filtered = Memo::new(move |_| {
+        let first = first_limit.get();
+        let renew = renew_limit.get();
+        let first_max = first_pos.get() >= SLIDER_STEPS;
+        let renew_max = renew_pos.get() >= SLIDER_STEPS;
+        pool.get()
+            .into_iter()
+            .filter(|entry| {
+                within(entry.registration_cents(), first, first_max)
+                    && within(entry.renewal_cents(), renew, renew_max)
+            })
+            .collect::<Vec<_>>()
+    });
+
+    // Results, sorted in the browser. Changing `sort` re-renders this memo
+    // and touches no network.
     let rows = Memo::new(move |_| {
         let mut rows = job.get().map(|job| job.results).unwrap_or_default();
         sort_results(&mut rows, sort.get());
         rows
+    });
+
+    // Suffixes the current job has not resolved yet, alphabetically.
+    let pending = Memo::new(move |_| {
+        let Some(job) = job.get() else {
+            return Vec::new();
+        };
+        if !job.is_active() {
+            return Vec::new();
+        }
+        let resolved: HashSet<String> = job.results.iter().map(|row| row.tld.clone()).collect();
+        let mut pending: Vec<String> = job
+            .tlds
+            .iter()
+            .filter(|tld| !resolved.contains(*tld))
+            .cloned()
+            .collect();
+        pending.sort();
+        pending
     });
 
     let status_text = Memo::new(move |_| {
@@ -40,10 +152,17 @@ pub fn App() -> impl IntoView {
             return "Submitting…".to_owned();
         }
         match job.get() {
-            None => "Enter a base name to check every approved TLD.".to_owned(),
+            None => "Enter a base name to check the selected suffixes.".to_owned(),
             Some(job) => match job.state.as_str() {
                 "queued" => "Queued — Porkbun's rate limit may delay results.".to_owned(),
-                "running" => format!("Checking {} of {}…", job.completed, job.total),
+                "running" if job.running > 0 => format!(
+                    "Checking {} of {} · {} on the wire · {} queued",
+                    job.completed, job.total, job.running, job.queued
+                ),
+                "running" => format!(
+                    "Checking {} of {} · {} queued",
+                    job.completed, job.total, job.queued
+                ),
                 "done" => format!("Checked {} names.", job.completed),
                 "failed" => format!(
                     "Lookup failed: {}",
@@ -61,6 +180,48 @@ pub fn App() -> impl IntoView {
             .unwrap_or_else(|| base.get())
     });
 
+    let add = move |tld: String| {
+        let mut chosen = selected.get_untracked();
+        if !chosen.contains(&tld) {
+            chosen.push(tld);
+            chosen.sort();
+            chosen.dedup();
+            set_selected.set(chosen.clone());
+            if consent.get_untracked() {
+                cookie::write_selection(&chosen);
+            }
+        }
+    };
+
+    let remove = move |tld: &str| {
+        let mut chosen = selected.get_untracked();
+        chosen.retain(|chosen| chosen != tld);
+        set_selected.set(chosen.clone());
+        if consent.get_untracked() {
+            cookie::write_selection(&chosen);
+        }
+    };
+
+    let add_all = move |_| {
+        let mut chosen = selected.get_untracked();
+        for entry in filtered.get_untracked() {
+            if !chosen.contains(&entry.tld) {
+                chosen.push(entry.tld);
+            }
+        }
+        chosen.sort();
+        chosen.dedup();
+        set_selected.set(chosen.clone());
+        if consent.get_untracked() {
+            cookie::write_selection(&chosen);
+        }
+    };
+
+    let clear_filter = move |_| {
+        set_first_pos.set(SLIDER_STEPS);
+        set_renew_pos.set(SLIDER_STEPS);
+    };
+
     let on_submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if loading.get() {
@@ -71,13 +232,18 @@ pub fn App() -> impl IntoView {
             set_error.set(Some("Enter a base name.".to_owned()));
             return;
         }
+        let chosen = selected.get_untracked();
+        if chosen.is_empty() {
+            set_error.set(Some("Choose at least one gTLD before checking.".to_owned()));
+            return;
+        }
 
         set_loading.set(true);
         set_error.set(None);
         set_job.set(None);
 
         spawn_local(async move {
-            match api::create_lookup(&requested).await {
+            match api::create_lookup(&requested, &chosen).await {
                 Ok(mut current) => {
                     let id = current.id.clone();
                     set_job.set(Some(current.clone()));
@@ -118,7 +284,7 @@ pub fn App() -> impl IntoView {
                 <p class="eyebrow">"Porkbun availability and prices"</p>
                 <h1>"Find a domain"</h1>
                 <p class="intro">
-                    "One name, every approved TLD. Delegated names are removed before "
+                    "One name, the suffixes you choose. Delegated names are removed before "
                     "they spend a Porkbun check; Porkbun still has the final say."
                 </p>
             </header>
@@ -126,27 +292,171 @@ pub fn App() -> impl IntoView {
             <form class="lookup" on:submit=on_submit>
                 <label for="base">"Base name"</label>
                 <div class="controls">
-                    <input
-                        id="base"
-                        name="base"
-                        type="text"
-                        autocomplete="off"
-                        autocapitalize="off"
-                        spellcheck="false"
-                        placeholder="coffee"
-                        aria-describedby="base-help"
-                        prop:value=move || base.get()
-                        on:input=move |event| set_base.set(event_target_value(&event))
-                    />
+                    <div class="input-wrap">
+                        <input
+                            id="base"
+                            name="base"
+                            type="text"
+                            autocomplete="off"
+                            autocapitalize="off"
+                            spellcheck="false"
+                            placeholder="coffee"
+                            aria-describedby="base-help"
+                            prop:value=move || base.get()
+                            on:input=move |event| set_base.set(event_target_value(&event))
+                        />
+                        <Show when=move || !base.get().is_empty()>
+                            <button
+                                type="button"
+                                class="clear-input"
+                                aria-label="Clear search"
+                                title="Clear search"
+                                on:click=move |_| set_base.set(String::new())
+                            >
+                                {icon_x()}
+                            </button>
+                        </Show>
+                    </div>
                     <button type="submit" disabled=move || loading.get()>
                         {move || if loading.get() { "Checking…" } else { "Check availability" }}
                     </button>
+                    <button
+                        type="button"
+                        class="filter-toggle"
+                        aria-expanded=move || filter_open.get().to_string()
+                        aria-controls="gtld-filter"
+                        on:click=move |_| set_filter_open.update(|open| *open = !*open)
+                    >
+                        {icon_filter()}
+                        <span>"Add gTLDs"</span>
+                    </button>
                 </div>
                 <p id="base-help" class="help">
-                    "Enter one label, such as “coffee”. Checking "
-                    {move || if tld_count.get() == 0 { "every approved TLD".to_owned() } else { format!("{} approved TLDs", tld_count.get()) }}
-                    "."
+                    "Searching "
+                    <strong>{move || format!("{}", selected.get().len())}</strong>
+                    " of "
+                    <strong>{move || format!("{}", pool.get().len())}</strong>
+                    " searchable suffixes."
                 </p>
+
+                <div class="selection" role="group" aria-label="Selected suffixes">
+                    <For
+                        each=move || selected.get()
+                        key=|tld| tld.clone()
+                        children=move |tld| {
+                            let removed = tld.clone();
+                            view! {
+                                <span class="pill">
+                                    <span class="pill-name">{format!(".{tld}")}</span>
+                                    <button
+                                        type="button"
+                                        class="pill-x"
+                                        aria-label=format!("Remove .{tld}")
+                                        title=format!("Remove .{tld}")
+                                        on:click=move |_| remove(&removed)
+                                    >
+                                        {icon_x()}
+                                    </button>
+                                </span>
+                            }
+                        }
+                    />
+                </div>
+
+                <Show when=move || filter_open.get()>
+                    <section id="gtld-filter" class="filter" aria-label="Add gTLDs">
+                        <div class="sliders">
+                            <div class="slider-block">
+                                <label for="first-year">
+                                    "1st year ≤ "
+                                    <strong>{move || money(first_limit.get())}</strong>
+                                </label>
+                                <div class="histogram" aria-hidden="true">
+                                    {move || bars(first_histogram.get())}
+                                </div>
+                                <input
+                                    id="first-year"
+                                    type="range"
+                                    min="0"
+                                    max=SLIDER_STEPS
+                                    step="1"
+                                    prop:value=move || first_pos.get()
+                                    on:input=move |event| {
+                                        if let Ok(value) = event_target_value(&event).parse::<u16>() {
+                                            set_first_pos.set(value);
+                                        }
+                                    }
+                                />
+                            </div>
+                            <div class="slider-block">
+                                <label for="renewal">
+                                    "Renewal ≤ "
+                                    <strong>{move || money(renew_limit.get())}</strong>
+                                </label>
+                                <div class="histogram" aria-hidden="true">
+                                    {move || bars(renew_histogram.get())}
+                                </div>
+                                <input
+                                    id="renewal"
+                                    type="range"
+                                    min="0"
+                                    max=SLIDER_STEPS
+                                    step="1"
+                                    prop:value=move || renew_pos.get()
+                                    on:input=move |event| {
+                                        if let Ok(value) = event_target_value(&event).parse::<u16>() {
+                                            set_renew_pos.set(value);
+                                        }
+                                    }
+                                />
+                            </div>
+                        </div>
+
+                        <div class="pool-head">
+                            <p>
+                                {move || format!("{} suffixes match both filters", filtered.get().len())}
+                            </p>
+                            <button type="button" class="ghost" on:click=clear_filter>
+                                "Clear filter"
+                            </button>
+                        </div>
+
+                        <div class="pool">
+                            <button
+                                type="button"
+                                class="chip chip-all"
+                                on:click=add_all
+                                disabled=move || filtered.get().is_empty()
+                            >
+                                {icon_plus()}
+                                <span>"All"</span>
+                            </button>
+                            <For
+                                each=move || filtered.get()
+                                key=|entry| entry.tld.clone()
+                                children=move |entry| {
+                                    let tld = entry.tld.clone();
+                                    let added = tld.clone();
+                                    let is_selected = Signal::derive({
+                                        let tld = tld.clone();
+                                        move || selected.get().contains(&tld)
+                                    });
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="chip"
+                                            class:chip-selected=move || is_selected.get()
+                                            aria-pressed=move || is_selected.get().to_string()
+                                            on:click=move |_| add(added.clone())
+                                        >
+                                            {format!(".{}", entry.tld)}
+                                        </button>
+                                    }
+                                }
+                            />
+                        </div>
+                    </section>
+                </Show>
             </form>
 
             <p class="status" role="status" aria-live="polite">
@@ -164,7 +474,7 @@ pub fn App() -> impl IntoView {
                 </p>
             </Show>
 
-            <Show when=move || !rows.get().is_empty()>
+            <Show when=move || !rows.get().is_empty() || !pending.get().is_empty()>
                 <section class="results" aria-labelledby="results-heading">
                     <div class="results-head">
                         <h2 id="results-heading">"Results"</h2>
@@ -229,10 +539,46 @@ pub fn App() -> impl IntoView {
                                         }
                                     }
                                 />
+                                <For
+                                    each=move || pending.get()
+                                    key=|tld| format!("pending-{tld}")
+                                    children=move |tld| view! {
+                                        <tr class="row row-pending">
+                                            <th scope="row">{format!(".{tld}")}</th>
+                                            <td>
+                                                <span class="badge badge-pending">
+                                                    <span class="spinner" aria-hidden="true"></span>
+                                                    "Checking"
+                                                </span>
+                                            </td>
+                                            <td class="price">"…"</td>
+                                            <td class="price">"…"</td>
+                                            <td class="details">"Waiting for Porkbun."</td>
+                                        </tr>
+                                    }
+                                />
                             </tbody>
                         </table>
                     </div>
                 </section>
+            </Show>
+
+            <Show when=move || !consent.get()>
+                <aside class="consent" role="region" aria-label="Cookie notice">
+                    <p>
+                        "This page stores your selected gTLDs in one cookie, so the list "
+                        "survives a reload. Nothing else is stored."
+                    </p>
+                    <button
+                        type="button"
+                        on:click=move |_| {
+                            set_consent.set(true);
+                            cookie::write_selection(&selected.get_untracked());
+                        }
+                    >
+                        "Allow cookies"
+                    </button>
+                </aside>
             </Show>
 
             <footer class="footer">
@@ -240,9 +586,79 @@ pub fn App() -> impl IntoView {
                     "Availability and prices are Porkbun's, fetched through a shared, "
                     "rate-limited queue. A delegated name is reported taken without a check."
                 </p>
+                <p class="credit">
+                    "Icons are from Font Awesome Free, CC BY 4.0."
+                </p>
             </footer>
         </main>
     }
+}
+
+fn default_selection() -> Vec<String> {
+    DEFAULT_TLDS.iter().map(|tld| (*tld).to_owned()).collect()
+}
+
+/// The minimum and maximum price in a set, in cents.
+fn range(cents: &[u64]) -> (u64, u64) {
+    let min = cents.iter().copied().min().unwrap_or(1).max(1);
+    let max = cents.iter().copied().max().unwrap_or(min).max(min);
+    (min, max)
+}
+
+/// Maps a slider position logarithmically onto `min..=max` cents.
+///
+/// A linear map would spend most of its travel above $100 because of a handful
+/// of premium suffixes; the log map gives the crowded cheap end real room.
+fn price_at(position: u16, min: u64, max: u64) -> u64 {
+    if max <= min {
+        return max;
+    }
+    let t = f64::from(position.min(SLIDER_STEPS)) / f64::from(SLIDER_STEPS);
+    let min = min as f64;
+    let max = max as f64;
+    let value = min * (max / min).powf(t);
+    (value.round() as u64).clamp(min as u64, max as u64)
+}
+
+/// Whether a price is inside the limit. A missing price only passes at the
+/// top of the slider, where the user has asked for everything.
+fn within(price: Option<u64>, limit: u64, at_max: bool) -> bool {
+    match price {
+        Some(cents) => cents <= limit,
+        None => at_max,
+    }
+}
+
+/// Cumulative counts at each bar, as fractions of the largest logarithm.
+fn histogram(entries: &[Option<u64>], (min, max): (u64, u64)) -> Vec<f64> {
+    let total = entries.iter().flatten().count().max(1);
+    let scale = (1.0 + total as f64).ln();
+    (1..=HISTOGRAM_BARS)
+        .map(|bar| {
+            let position = (bar * usize::from(SLIDER_STEPS) / HISTOGRAM_BARS) as u16;
+            let limit = price_at(position, min, max);
+            let caught = entries
+                .iter()
+                .flatten()
+                .filter(|cents| **cents <= limit)
+                .count();
+            (1.0 + caught as f64).ln() / scale
+        })
+        .collect()
+}
+
+fn bars(heights: Vec<f64>) -> impl IntoView {
+    heights
+        .into_iter()
+        .map(|height| {
+            let height = (height * 100.0).clamp(2.0, 100.0);
+            view! { <span class="histogram-bar" style=format!("height:{height:.1}%")></span> }
+        })
+        .collect_view()
+}
+
+fn money(cents: u64) -> String {
+    format!("${:.2}", cents as f64 / 100.0)
 }
 
 fn price(price: Option<Price>) -> String {
@@ -268,4 +684,61 @@ fn source_label(source: PriceSource) -> String {
         PriceSource::None => "",
     }
     .to_owned()
+}
+
+/// Font Awesome Free's `xmark`, 384×512.
+fn icon_x() -> impl IntoView {
+    view! {
+        <svg class="icon" viewBox="0 0 384 512" aria-hidden="true" focusable="false">
+            <path d="M342.6 150.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192 210.7 86.6 105.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L146.7 256 41.4 361.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192 301.3 297.4 406.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.3 256 342.6 150.6z"></path>
+        </svg>
+    }
+}
+
+/// Font Awesome Free's `plus`, 448×512.
+fn icon_plus() -> impl IntoView {
+    view! {
+        <svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false">
+            <path d="M256 80c0-17.7-14.3-32-32-32s-32 14.3-32 32V224H48c-17.7 0-32 14.3-32 32s14.3 32 32 32H192V432c0 17.7 14.3 32 32 32s32-14.3 32-32V288H400c17.7 0 32-14.3 32-32s-14.3-32-32-32H256V80z"></path>
+        </svg>
+    }
+}
+
+/// Font Awesome Free's `sliders`, 512×512.
+fn icon_filter() -> impl IntoView {
+    view! {
+        <svg class="icon" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+            <path d="M0 416c0 17.7 14.3 32 32 32l54.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 448c17.7 0 32-14.3 32-32s-14.3-32-32-32l-246.7 0c-12.3-28.3-40.5-48-73.3-48s-61 19.7-73.3 48L32 384c-17.7 0-32 14.3-32 32zm128 0a32 32 0 1 1 64 0 32 32 0 1 1 -64 0zM320 256a32 32 0 1 1 64 0 32 32 0 1 1 -64 0zm32-80c-32.8 0-61 19.7-73.3 48L32 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l246.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48l54.7 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-54.7 0c-12.3-28.3-40.5-48-73.3-48zM192 128a32 32 0 1 1 0-64 32 32 0 1 1 0 64zm73.3-64C253 35.7 224.8 16 192 16s-61 19.7-73.3 48L32 64C14.3 64 0 78.3 0 96s14.3 32 32 32l86.7 0c12.3 28.3 40.5 48 73.3 48s61-19.7 73.3-48L480 128c17.7 0 32-14.3 32-32s-14.3-32-32-32L265.3 64z"></path>
+        </svg>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slider_is_logarithmic_and_clamped() {
+        assert_eq!(price_at(0, 100, 2_575_18), 100);
+        assert_eq!(price_at(SLIDER_STEPS, 100, 2_575_18), 2_575_18);
+        let midpoint = price_at(SLIDER_STEPS / 2, 100, 2_575_18);
+        assert!(midpoint > 1_000 && midpoint < 100_000, "{midpoint}");
+        assert_eq!(price_at(SLIDER_STEPS / 2, 500, 500), 500);
+    }
+
+    #[test]
+    fn a_missing_price_only_passes_at_the_top() {
+        assert!(within(Some(500), 1_000, false));
+        assert!(!within(Some(1_500), 1_000, false));
+        assert!(!within(None, 1_000, false));
+        assert!(within(None, 1_000, true));
+    }
+
+    #[test]
+    fn the_histogram_is_cumulative() {
+        let entries = [Some(100), Some(200), Some(1_000)];
+        let heights = histogram(&entries, (100, 1_000));
+        assert_eq!(heights.len(), HISTOGRAM_BARS);
+        assert!(heights.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
 }

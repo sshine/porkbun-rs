@@ -7,6 +7,7 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::pipeline::Pipeline;
+use crate::progress::Progress;
 use crate::store::{Job, JobState, Store};
 
 /// The job consumer.
@@ -15,6 +16,7 @@ pub struct Worker {
     store: Arc<Store>,
     pipeline: Arc<Pipeline>,
     notify: Arc<Notify>,
+    progress: Arc<Progress>,
     max_concurrent: usize,
 }
 
@@ -24,12 +26,14 @@ impl Worker {
         store: Arc<Store>,
         pipeline: Arc<Pipeline>,
         notify: Arc<Notify>,
+        progress: Arc<Progress>,
         max_concurrent: usize,
     ) -> Self {
         Self {
             store,
             pipeline,
             notify,
+            progress,
             max_concurrent: max_concurrent.max(1),
         }
     }
@@ -121,17 +125,24 @@ impl Worker {
         let started = std::time::Instant::now();
         let result = self
             .pipeline
-            .run(&job.base, &job.tlds, job.priority, |row| {
-                if let Err(error) = self.store.save_result(&job.id, row) {
-                    tracing::error!(
-                        job = %job.id,
-                        domain = %row.domain,
-                        error = %error,
-                        "could not persist a result"
-                    );
-                }
-            })
+            .run(
+                &job.base,
+                &job.tlds,
+                job.priority,
+                |names| self.progress.set_running(&job.id, names),
+                |row| {
+                    if let Err(error) = self.store.save_result(&job.id, row) {
+                        tracing::error!(
+                            job = %job.id,
+                            domain = %row.domain,
+                            error = %error,
+                            "could not persist a result"
+                        );
+                    }
+                },
+            )
             .await;
+        self.progress.clear(&job.id);
 
         match result {
             Ok(()) => {

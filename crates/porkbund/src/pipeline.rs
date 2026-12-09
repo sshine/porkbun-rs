@@ -19,6 +19,12 @@ use porkbun_core::{
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+/// Names per Porkbun batch.
+///
+/// The API accepts at most 25 names per availability call, and the frontend
+/// counts them as in flight one batch at a time.
+const CHECK_BATCH: usize = 25;
+
 /// The Porkbun side of the pipeline.
 #[async_trait]
 pub trait DomainChecker: Send + Sync {
@@ -115,15 +121,22 @@ impl Pipeline {
     /// A result is delivered only once, and the callback is the persistence
     /// point: a restart replays a job idempotently and the store's
     /// `INSERT ... ON CONFLICT` overwrites any row that was already saved.
-    pub async fn run<F>(
+    /// ## Progress
+    ///
+    /// `on_running` is called with the names handed to Porkbun in one batch,
+    /// before the request leaves. The UI uses it to tell "still queued" from
+    /// "in flight"; it is an in-memory hint, never persisted.
+    pub async fn run<F, G>(
         &self,
         base: &str,
         tlds: &[String],
         priority: Priority,
+        mut on_running: G,
         mut on_result: F,
     ) -> Result<(), PipelineError>
     where
         F: FnMut(&DomainResult) + Send,
+        G: FnMut(&[String]) + Send,
     {
         let base = BaseName::parse(base)?;
         if tlds.is_empty() {
@@ -180,7 +193,11 @@ impl Pipeline {
             return Ok(());
         }
 
-        let mut rows = self.checker.check(to_check, priority).await?;
+        let mut rows = Vec::new();
+        for chunk in to_check.chunks(CHECK_BATCH) {
+            on_running(chunk);
+            rows.extend(self.checker.check(chunk.to_vec(), priority).await?);
+        }
         for row in &mut rows {
             if let Some(tld) = tld_by_domain.get(&row.domain) {
                 row.tld = tld.clone();
@@ -371,9 +388,13 @@ mod tests {
 
         let mut rows = Vec::new();
         pipeline
-            .run("coffee", &tlds(), Priority::Interactive, |row| {
-                rows.push(row.clone())
-            })
+            .run(
+                "coffee",
+                &tlds(),
+                Priority::Interactive,
+                |_| {},
+                |row| rows.push(row.clone()),
+            )
             .await
             .expect("pipeline");
 
@@ -406,7 +427,7 @@ mod tests {
         );
 
         pipeline
-            .run("coffee", &tlds(), Priority::Interactive, |_| {})
+            .run("coffee", &tlds(), Priority::Interactive, |_| {}, |_| {})
             .await
             .expect("pipeline");
         let checked = checker.calls.lock().expect("uncontended").clone();
@@ -438,9 +459,13 @@ mod tests {
 
         let mut rows = Vec::new();
         pipeline
-            .run("coffee", &["com".to_owned()], Priority::Batch, |row| {
-                rows.push(row.clone())
-            })
+            .run(
+                "coffee",
+                &["com".to_owned()],
+                Priority::Batch,
+                |_| {},
+                |row| rows.push(row.clone()),
+            )
             .await
             .expect("pipeline");
 
@@ -478,6 +503,7 @@ mod tests {
                 "coffee",
                 &["co.uk".to_owned()],
                 Priority::Interactive,
+                |_| {},
                 |row| rows.push(row.clone()),
             )
             .await
@@ -504,11 +530,41 @@ mod tests {
         );
 
         pipeline
-            .run("coffee", &tlds(), Priority::Interactive, |_| {})
+            .run("coffee", &tlds(), Priority::Interactive, |_| {}, |_| {})
             .await
             .expect("pipeline");
         let calls = checker.calls.lock().expect("uncontended").clone();
         assert_eq!(calls[0].1, Priority::Interactive);
+    }
+
+    #[tokio::test]
+    async fn the_batch_that_goes_to_porkbun_is_reported_before_the_call() {
+        let checker = Arc::new(FakeChecker::default());
+        let pipeline = Pipeline::new(
+            checker,
+            Arc::new(FakeNs {
+                delegated: Vec::new(),
+                unknown: Vec::new(),
+            }),
+            Arc::new(FakePrices {
+                table: PriceTable::default(),
+            }),
+            2,
+        );
+
+        let mut batches = Vec::new();
+        pipeline
+            .run(
+                "coffee",
+                &tlds(),
+                Priority::Interactive,
+                |names| batches.push(names.to_vec()),
+                |_| {},
+            )
+            .await
+            .expect("pipeline");
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0], ["coffee.com", "coffee.dev", "coffee.io"]);
     }
 
     #[tokio::test]
@@ -526,7 +582,7 @@ mod tests {
             1,
         );
         let error = pipeline
-            .run("coffee.com", &tlds(), Priority::Interactive, |_| {})
+            .run("coffee.com", &tlds(), Priority::Interactive, |_| {}, |_| {})
             .await
             .expect_err("a full domain is not a base label");
         assert!(matches!(error, PipelineError::InvalidBase(_)));

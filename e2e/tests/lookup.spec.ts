@@ -11,16 +11,38 @@ function lookupRequests(page: import("@playwright/test").Page): string[] {
   return requests;
 }
 
-test("a lookup moves through queued, running and done, and sorts locally", async ({
+async function check(page: import("@playwright/test").Page, base = "coffee") {
+  await page.getByLabel("Base name").fill(base);
+  await page.getByRole("button", { name: "Check availability" }).click();
+  await expect(page.getByRole("status")).toContainText(/Checked \d+ names/, {
+    timeout: 10_000,
+  });
+}
+
+test("a first visit selects com, net and org and offers the cookie notice", async ({
   page,
 }) => {
-  const requests = lookupRequests(page);
   await page.goto("/");
 
   await expect(
     page.getByRole("heading", { level: 1, name: "Find a domain" }),
   ).toBeVisible();
   await expect(page.getByLabel("Base name")).toBeVisible();
+
+  const selection = page.getByRole("group", { name: "Selected suffixes" });
+  await expect(selection).toContainText(".com");
+  await expect(selection).toContainText(".net");
+  await expect(selection).toContainText(".org");
+  await expect(
+    page.getByRole("region", { name: "Cookie notice" }),
+  ).toBeVisible();
+});
+
+test("a lookup moves through queued, running and done, and sorts locally", async ({
+  page,
+}) => {
+  const requests = lookupRequests(page);
+  await page.goto("/");
 
   await page.getByLabel("Base name").fill("coffee");
   await page.getByRole("button", { name: "Check availability" }).click();
@@ -35,24 +57,103 @@ test("a lookup moves through queued, running and done, and sorts locally", async
   const rows = table.getByRole("row");
   await expect(rows).toHaveCount(7); // the header and six results
 
-  // Default order: available first, cheapest registration, then TLD.
-  await expect(rows.nth(1)).toContainText(".com");
+  // Default order: the $5–10 bucket first, alphabetically inside it.
+  await expect(rows.nth(1)).toContainText(".app");
   await expect(rows.nth(1)).toContainText("Available");
-  await expect(rows.nth(1)).toContainText("$9.73");
+  await expect(rows.nth(1)).toContainText("$10.00");
 
   // Sorting is client-side: no extra lookup request may leave the page.
   const before = requests.length;
-  await page.getByLabel("Sort").selectOption("registration_desc");
-  await expect(rows.nth(1)).toContainText(".dev");
-  await expect(rows.nth(1)).toContainText("$12.00");
+  await page.getByLabel("Sort").selectOption("gtld_asc");
+  await expect(rows.nth(1)).toContainText(".app");
+  await expect(rows.nth(2)).toContainText(".bad");
+  await expect(rows.nth(3)).toContainText(".com");
   await page.waitForTimeout(500);
   expect(requests.length).toBe(before);
+});
 
-  // The availability-only mode ignores price and keeps available first,
-  // then sorts by TLD; .app is the first available name alphabetically.
-  await page.getByLabel("Sort").selectOption("availability_only");
-  await expect(rows.nth(1)).toContainText(".app");
-  await expect(rows.nth(1)).toContainText("Available");
+test("unresolved suffixes show a spinner while the job runs", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByLabel("Base name").fill("coffee");
+  await page.getByRole("button", { name: "Check availability" }).click();
+
+  await expect(page.getByRole("status")).toContainText("Checking 3 of 6", {
+    timeout: 8_000,
+  });
+  await expect(page.getByText("Checking").first()).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("Checked 6 names", {
+    timeout: 8_000,
+  });
+});
+
+test("the filter narrows the pool and All adds what it shows", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Add gTLDs" }).click();
+
+  const filter = page.getByRole("region", { name: "Add gTLDs" });
+  await expect(filter).toBeVisible();
+  await expect(filter.getByLabel(/1st year/)).toBeVisible();
+  await expect(filter.getByLabel(/Renewal/)).toBeVisible();
+  await expect(
+    filter.getByRole("button", { name: "Clear filter" }),
+  ).toBeVisible();
+
+  const chips = filter.locator(".chip:not(.chip-all)");
+  const before = await chips.count();
+  expect(before).toBeGreaterThan(100);
+
+  // The $1 slider position is the cheapest price in the pool, so only a
+  // handful of suffixes remain; dragging it to the far left is enough.
+  await filter.getByLabel(/1st year/).evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = "0";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect
+    .poll(async () => await chips.count(), { timeout: 5_000 })
+    .toBeLessThan(before);
+
+  await filter.getByRole("button", { name: "Clear filter" }).click();
+  await expect.poll(async () => await chips.count()).toBe(before);
+
+  await filter.getByRole("button", { name: "All", exact: true }).click();
+  const selection = page.getByRole("group", { name: "Selected suffixes" });
+  await expect(selection.locator(".pill")).toHaveCount(before);
+});
+
+test("a pill can be removed and the selection survives a consented reload", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const selection = page.getByRole("group", { name: "Selected suffixes" });
+  await selection.getByRole("button", { name: "Remove .net" }).click();
+  await expect(selection).not.toContainText(".net");
+
+  await page
+    .getByRole("region", { name: "Cookie notice" })
+    .getByRole("button")
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Cookie notice" }),
+  ).toBeHidden();
+
+  await page.reload();
+  const reloaded = page.getByRole("group", { name: "Selected suffixes" });
+  await expect(reloaded).toContainText(".com");
+  await expect(reloaded).toContainText(".org");
+  await expect(reloaded).not.toContainText(".net");
+});
+
+test("the search field can be cleared with its × button", async ({ page }) => {
+  await page.goto("/");
+  const input = page.getByLabel("Base name");
+  await input.fill("coffee");
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(input).toHaveValue("");
 });
 
 test("the form submits from the keyboard", async ({ page }) => {
@@ -75,11 +176,7 @@ test("a full domain is rejected with a visible message", async ({ page }) => {
 
 test("the table exposes real headers and a caption", async ({ page }) => {
   await page.goto("/");
-  await page.getByLabel("Base name").fill("coffee");
-  await page.getByRole("button", { name: "Check availability" }).click();
-  await expect(page.getByRole("status")).toContainText("Checked 6 names", {
-    timeout: 10_000,
-  });
+  await check(page);
 
   const table = page.getByRole("table");
   await expect(table.getByRole("columnheader")).toHaveCount(5);
@@ -87,14 +184,15 @@ test("the table exposes real headers and a caption", async ({ page }) => {
   await expect(table).toContainText("Lookup results for");
 });
 
-test("the form and table stay usable at a phone width", async ({ page }) => {
+test("the form, pills and table stay usable at a phone width", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
-  await page.getByLabel("Base name").fill("coffee");
-  await page.getByRole("button", { name: "Check availability" }).click();
-  await expect(page.getByRole("status")).toContainText("Checked 6 names", {
-    timeout: 10_000,
-  });
+  await check(page);
   await expect(page.getByRole("table")).toBeVisible();
   await expect(page.getByLabel("Sort")).toBeVisible();
+  await expect(
+    page.getByRole("group", { name: "Selected suffixes" }),
+  ).toBeVisible();
 });

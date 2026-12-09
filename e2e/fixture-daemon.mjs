@@ -128,6 +128,9 @@ const server = http.createServer(async (request, response) => {
       state: "queued",
       total: results.length,
       completed: 0,
+      queued: results.length,
+      running: 0,
+      tlds: Array.isArray(body.tlds) ? body.tlds : [],
       results: [],
       error: null,
     };
@@ -144,14 +147,20 @@ const server = http.createServer(async (request, response) => {
     if (entry.reads === 1) {
       entry.job.state = "queued";
       entry.job.completed = 0;
+      entry.job.queued = results.length;
+      entry.job.running = 0;
       entry.job.results = [];
     } else if (entry.reads === 2) {
       entry.job.state = "running";
       entry.job.completed = 3;
+      entry.job.running = 3;
+      entry.job.queued = results.length - 3;
       entry.job.results = results.slice(0, 3);
     } else {
       entry.job.state = "done";
       entry.job.completed = results.length;
+      entry.job.running = 0;
+      entry.job.queued = 0;
       entry.job.results = results;
     }
     return send(response, 200, entry.job);

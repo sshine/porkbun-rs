@@ -4,6 +4,7 @@ mod api;
 mod cli;
 mod error;
 mod pipeline;
+mod progress;
 mod store;
 mod worker;
 
@@ -22,6 +23,7 @@ use tracing_subscriber::EnvFilter;
 use cli::Args;
 use error::StartupError;
 use pipeline::{DomainChecker, HickoryPrefilter, Pipeline, PriceProvider};
+use progress::Progress;
 use store::Store;
 use worker::Worker;
 
@@ -156,11 +158,13 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
     ));
 
     let notify = Arc::new(Notify::new());
+    let progress = Arc::new(Progress::default());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let worker = Worker::new(
         Arc::clone(&store),
         pipeline,
         Arc::clone(&notify),
+        Arc::clone(&progress),
         args.max_jobs,
     );
     let mut worker_handle = tokio::spawn(worker.run(shutdown_rx));
@@ -170,6 +174,7 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
         gtlds: Arc::new(gtlds),
         notify,
         client: Arc::clone(&client),
+        progress,
         started_at: porkbun_core::now_epoch(),
     };
 

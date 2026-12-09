@@ -2,6 +2,11 @@
 //!
 //! Every mode sorts one already-fetched dataset. Nothing here calls the
 //! network, which is what makes changing the sort free of Porkbun requests.
+//!
+//! The price modes share one shape: a name that can be bought and has a price
+//! comes first, then names that are taken, then everything without a usable
+//! price. Within the bottom two groups the suffix is the order, so a row that
+//! cannot be sorted by money still lands somewhere predictable.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -15,63 +20,43 @@ use crate::{DomainResult, Price};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortMode {
-    /// Available first, then cheapest registration price, then TLD.
+    /// First-year price in five-dollar buckets, then the suffix.
     #[default]
-    Default,
+    Buckets,
     /// TLD alphabetically, A to Z.
     GtldAsc,
-    /// TLD alphabetically, Z to A.
-    GtldDesc,
-    /// Registration price, cheapest first.
+    /// First-year price, cheapest first.
     RegistrationAsc,
-    /// Registration price, most expensive first.
-    RegistrationDesc,
     /// Renewal price, cheapest first.
     RenewalAsc,
-    /// Renewal price, most expensive first.
-    RenewalDesc,
-    /// Availability only: status, then TLD, ignoring prices.
-    AvailabilityOnly,
 }
 
 impl SortMode {
     /// Every mode, in the order the control lists them.
-    pub const ALL: [SortMode; 8] = [
-        Self::Default,
+    pub const ALL: [SortMode; 4] = [
+        Self::Buckets,
         Self::GtldAsc,
-        Self::GtldDesc,
         Self::RegistrationAsc,
-        Self::RegistrationDesc,
         Self::RenewalAsc,
-        Self::RenewalDesc,
-        Self::AvailabilityOnly,
     ];
 
     /// The stable wire name.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Default => "default",
+            Self::Buckets => "buckets",
             Self::GtldAsc => "gtld_asc",
-            Self::GtldDesc => "gtld_desc",
             Self::RegistrationAsc => "registration_asc",
-            Self::RegistrationDesc => "registration_desc",
             Self::RenewalAsc => "renewal_asc",
-            Self::RenewalDesc => "renewal_desc",
-            Self::AvailabilityOnly => "availability_only",
         }
     }
 
     /// The human label the control shows.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Best first",
+            Self::Buckets => "1st year, $5 buckets",
             Self::GtldAsc => "gTLD A–Z",
-            Self::GtldDesc => "gTLD Z–A",
-            Self::RegistrationAsc => "Registration: low to high",
-            Self::RegistrationDesc => "Registration: high to low",
+            Self::RegistrationAsc => "1st year: low to high",
             Self::RenewalAsc => "Renewal: low to high",
-            Self::RenewalDesc => "Renewal: high to low",
-            Self::AvailabilityOnly => "Availability only",
         }
     }
 }
@@ -99,47 +84,50 @@ pub fn sort_results(results: &mut [DomainResult], mode: SortMode) {
 }
 
 fn compare(a: &DomainResult, b: &DomainResult, mode: SortMode) -> Ordering {
-    let by_status = a.status.rank().cmp(&b.status.rank());
     let by_tld = a.tld.cmp(&b.tld).then_with(|| a.domain.cmp(&b.domain));
-    let by_registration = price_order(a.registration, b.registration, false);
-    let by_renewal = price_order(a.renewal, b.renewal, false);
-
-    let ordering = match mode {
-        SortMode::Default => by_status.then(by_registration).then(by_tld),
-        SortMode::AvailabilityOnly => by_status.then(by_tld),
+    match mode {
         SortMode::GtldAsc => by_tld,
-        SortMode::GtldDesc => b.tld.cmp(&a.tld).then_with(|| b.domain.cmp(&a.domain)),
-        SortMode::RegistrationAsc => by_registration.then(by_status).then(by_tld),
-        SortMode::RegistrationDesc => price_order(a.registration, b.registration, true)
-            .then(by_status)
+        SortMode::Buckets => class(a)
+            .cmp(&class(b))
+            .then_with(|| bucket(a.registration).cmp(&bucket(b.registration)))
             .then(by_tld),
-        SortMode::RenewalAsc => by_renewal.then(by_status).then(by_tld),
-        SortMode::RenewalDesc => price_order(a.renewal, b.renewal, true)
-            .then(by_status)
+        SortMode::RegistrationAsc => class(a)
+            .cmp(&class(b))
+            .then_with(|| price_order(a.registration, b.registration))
             .then(by_tld),
-    };
-
-    // `sort_by` needs a total order. The tie-break on the full name makes two
-    // rows with the same TLD and status deterministic, which matters because
-    // the table is rendered from this order.
-    if ordering == Ordering::Equal {
-        a.domain.cmp(&b.domain)
-    } else {
-        ordering
+        SortMode::RenewalAsc => class(a)
+            .cmp(&class(b))
+            .then_with(|| price_order(a.renewal, b.renewal))
+            .then(by_tld),
     }
 }
 
-/// Compares optional prices. `None` sorts last in both directions: a row with
-/// no known price is not "cheapest".
-fn price_order(a: Option<Price>, b: Option<Price>, descending: bool) -> Ordering {
+/// Where a row belongs relative to the money-sorted block.
+///
+/// `0` is buyable with a price, `1` is taken, `2` is anything without a price
+/// that can be sorted. Taken rows come above the unpriced ones but below every
+/// row the user can actually buy.
+fn class(row: &DomainResult) -> u8 {
+    use crate::DomainStatus;
+    match row.status {
+        DomainStatus::Available if row.registration.is_some() => 0,
+        DomainStatus::Taken => 1,
+        _ => 2,
+    }
+}
+
+/// The five-dollar bucket a first-year price falls in, counting up.
+///
+/// `$0.00` is bucket 0, `$0.01` to `$5.00` is bucket 1, and so on, matching
+/// the `$0–5`, `$5–10` labels the filter uses.
+fn bucket(price: Option<Price>) -> u64 {
+    price.map_or(u64::MAX, |price| price.cents().div_ceil(500))
+}
+
+/// Compares optional prices, cheapest first, with `None` last.
+fn price_order(a: Option<Price>, b: Option<Price>) -> Ordering {
     match (a, b) {
-        (Some(a), Some(b)) => {
-            if descending {
-                b.cmp(&a)
-            } else {
-                a.cmp(&b)
-            }
-        }
+        (Some(a), Some(b)) => a.cmp(&b),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
@@ -176,20 +164,40 @@ mod tests {
     }
 
     #[test]
-    fn default_puts_available_first_then_cheapest() {
+    fn buckets_group_by_five_dollars_then_alphabetically() {
         let mut rows = vec![
-            row("com", DomainStatus::Taken, Some("9.00"), Some("9.00")),
+            row("io", DomainStatus::Available, Some("41.00"), Some("41.00")),
             row("dev", DomainStatus::Available, Some("12.00"), Some("12.00")),
             row("app", DomainStatus::Available, Some("10.00"), Some("10.00")),
-            row("io", DomainStatus::Unknown, None, None),
-            row("net", DomainStatus::Invalid, None, None),
+            row("com", DomainStatus::Available, Some("9.73"), Some("9.73")),
+            row("net", DomainStatus::Available, Some("11.00"), Some("11.00")),
+            row("xyz", DomainStatus::Available, Some("15.00"), Some("15.00")),
         ];
-        sort_results(&mut rows, SortMode::Default);
-        assert_eq!(tlds(&rows), ["app", "dev", "io", "net", "com"]);
+        sort_results(&mut rows, SortMode::Buckets);
+        // $9.73 and $10.00 share the $5–10 bucket; $11–15 share $10–15.
+        assert_eq!(tlds(&rows), ["app", "com", "dev", "net", "xyz", "io"]);
     }
 
     #[test]
-    fn gtld_modes_are_alphabetical_both_ways() {
+    fn taken_sits_above_unpriced_but_both_end_the_table() {
+        let mut rows = vec![
+            row("zzz", DomainStatus::Invalid, None, None),
+            row("taken", DomainStatus::Taken, None, None),
+            row("com", DomainStatus::Available, Some("9.73"), Some("9.73")),
+            row(
+                "actually-taken",
+                DomainStatus::Taken,
+                Some("5.00"),
+                Some("6.00"),
+            ),
+            row("io", DomainStatus::Unknown, None, None),
+        ];
+        sort_results(&mut rows, SortMode::Buckets);
+        assert_eq!(tlds(&rows), ["com", "actually-taken", "taken", "io", "zzz"]);
+    }
+
+    #[test]
+    fn alphabetical_is_pure_a_to_z() {
         let mut rows = vec![
             row("dev", DomainStatus::Available, None, None),
             row("app", DomainStatus::Taken, None, None),
@@ -197,38 +205,21 @@ mod tests {
         ];
         sort_results(&mut rows, SortMode::GtldAsc);
         assert_eq!(tlds(&rows), ["app", "com", "dev"]);
-        sort_results(&mut rows, SortMode::GtldDesc);
-        assert_eq!(tlds(&rows), ["dev", "com", "app"]);
     }
 
     #[test]
-    fn price_modes_put_unknown_last_in_both_directions() {
+    fn price_modes_are_cheapest_first_and_keep_unpriced_last() {
         let mut rows = vec![
-            row("com", DomainStatus::Taken, Some("9.00"), Some("9.00")),
-            row("dev", DomainStatus::Available, Some("12.00"), Some("12.00")),
-            row("app", DomainStatus::Available, Some("10.00"), Some("10.00")),
+            row("dev", DomainStatus::Available, Some("12.00"), Some("9.00")),
+            row("app", DomainStatus::Available, Some("10.00"), Some("11.00")),
+            row("com", DomainStatus::Available, Some("9.00"), Some("12.00")),
             row("io", DomainStatus::Unknown, None, None),
         ];
         sort_results(&mut rows, SortMode::RegistrationAsc);
         assert_eq!(tlds(&rows), ["com", "app", "dev", "io"]);
-        sort_results(&mut rows, SortMode::RegistrationDesc);
-        assert_eq!(tlds(&rows), ["dev", "app", "com", "io"]);
 
         sort_results(&mut rows, SortMode::RenewalAsc);
-        assert_eq!(tlds(&rows), ["com", "app", "dev", "io"]);
-        sort_results(&mut rows, SortMode::RenewalDesc);
         assert_eq!(tlds(&rows), ["dev", "app", "com", "io"]);
-    }
-
-    #[test]
-    fn availability_only_ignores_price() {
-        let mut rows = vec![
-            row("dev", DomainStatus::Taken, Some("1.00"), None),
-            row("com", DomainStatus::Available, Some("99.00"), None),
-            row("app", DomainStatus::Unknown, None, None),
-        ];
-        sort_results(&mut rows, SortMode::AvailabilityOnly);
-        assert_eq!(tlds(&rows), ["com", "app", "dev"]);
     }
 
     #[test]

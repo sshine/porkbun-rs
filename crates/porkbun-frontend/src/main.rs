@@ -2,6 +2,7 @@
 
 mod api;
 mod app;
+mod cookie;
 mod model;
 
 fn main() {

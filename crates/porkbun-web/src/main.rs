@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use clap::Parser;
-use porkbun_core::GtldList;
+use porkbun_core::TldPool;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing_subscriber::EnvFilter;
 
@@ -43,9 +43,9 @@ struct Args {
     )]
     daemon_url: String,
 
-    /// The mounted ConfigMap. Falls back to the embedded list when omitted.
-    #[arg(long, env = "PORKBUN_WEB_GTLDS")]
-    gtlds: Option<PathBuf>,
+    /// The mounted suffix pool. Falls back to the embedded copy when omitted.
+    #[arg(long, env = "PORKBUN_WEB_TLDS")]
+    tlds: Option<PathBuf>,
 
     /// Directory holding index.html and the wasm bundle.
     #[arg(
@@ -109,15 +109,15 @@ fn init_tracing(filter: &str) {
     let _ = subscriber.try_init();
 }
 
-fn load_gtlds(args: &Args) -> Result<GtldList, StartupError> {
-    match &args.gtlds {
-        Some(path) => Ok(GtldList::from_file(path)?),
-        None => Ok(GtldList::embedded()?),
+fn load_pool(args: &Args) -> Result<TldPool, StartupError> {
+    match &args.tlds {
+        Some(path) => Ok(TldPool::from_file(path)?),
+        None => Ok(TldPool::embedded()?),
     }
 }
 
 fn check_config(args: &Args) -> Result<(), StartupError> {
-    let _ = load_gtlds(args)?;
+    let _ = load_pool(args)?;
     let _ = DaemonClient::new(&args.daemon_url)?;
     if !args.static_root.is_dir() {
         return Err(StartupError::StaticRoot {
@@ -128,7 +128,7 @@ fn check_config(args: &Args) -> Result<(), StartupError> {
 }
 
 async fn serve(args: &Args) -> Result<(), StartupError> {
-    let gtlds = load_gtlds(args)?;
+    let pool = load_pool(args)?;
     let daemon = DaemonClient::new(&args.daemon_url)?;
     if !args.static_root.is_dir() {
         return Err(StartupError::StaticRoot {
@@ -137,7 +137,7 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
     }
 
     let state = AppState {
-        gtlds: Arc::new(gtlds),
+        pool: Arc::new(pool),
         daemon: daemon.clone(),
     };
 

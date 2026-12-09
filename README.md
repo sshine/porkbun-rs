@@ -13,11 +13,12 @@ registration price, renewal price and the status Porkbun actually reported.
 | `crates/porkbun-core` | Domain, gTLD, price and result types; client-side sorting; the NS pre-filter. No HTTP. |
 | `crates/porkbun-api` | The async Porkbun client, its bounded priority queue, the rate limiter, retries and the price cache. |
 | `crates/porkbund` | The daemon: persisted jobs, the NS pre-filter, the Porkbun pipeline, an internal JSON API and Prometheus metrics. |
-| `crates/porkbun-web` | Axum web service: serves the Leptos bundle, proxies lookups to the daemon, exposes the gTLD list and proxies metrics. |
+| `crates/porkbun-web` | Axum web service: serves the Leptos bundle, proxies lookups to the daemon, exposes the searchable TLD pool and proxies metrics. |
 | `crates/porkbun-frontend` | Leptos 0.8 CSR, compiled to WebAssembly and served as static files. |
 | `deploy/helm/porkbun-rs` | The chart: daemon, web service, Services, the gTLD ConfigMap, probes, resources and PDBs. It never holds a secret. |
 | `e2e` | Playwright suite against the real web service and a deterministic fixture daemon. |
-| `config/gtlds.txt` | Porkbun's full supported suffix list, one per line; the single source of truth, also shipped as a ConfigMap. Delete lines to trim it. |
+| `config/gtlds.txt` | Porkbun's full approved suffix list, one per line; the daemon accepts nothing else. Shipped as a ConfigMap. |
+| `config/tlds.jsonl` | The searchable pool the browser may choose from, one compact JSON object per line with first-year and renewal prices. Shipped as a ConfigMap and generated from the Porkbun price table. |
 
 The daemon is the only process that talks to Porkbun. The web service submits a
 job and polls it, which is what keeps one rate limiter authoritative for the
@@ -68,8 +69,10 @@ Sources:
 
 ## The pipeline
 
-1. **Candidates.** A validated single label is crossed with `config/gtlds.txt`.
-   A full domain is rejected: the frontend may not add a TLD.
+1. **Candidates.** A validated single label is crossed with the suffixes the
+   request selected from `config/tlds.jsonl`; the daemon rejects a suffix that
+   is not in its approved `config/gtlds.txt`. A full domain is rejected: the
+   frontend may not add a TLD.
 1. **NS pre-filter.** A name with NS records is delegated and therefore taken.
    It is stored as taken with `price_source: ns_delegation` and never reaches
    Porkbun. NXDOMAIN and “no NS” pass through. SERVFAIL and timeouts are
@@ -94,6 +97,13 @@ budget for about five minutes and can trip Porkbun's sustained-checking policy.
 `config/gtlds.txt` is a plain text file; delete the lines you do not want. Blank
 lines and lines beginning with `#` are ignored, and multi-label suffixes are
 valid entries.
+
+`config/tlds.jsonl` is the smaller list the browser is allowed to offer: 469
+suffixes with a first-year and a renewal price, one compact JSON object per
+line. It is generated from the public price table by keeping a suffix only when
+Porkbun showed a price for it, and it is sorted by suffix. The web service
+serves it at `/api/tlds` and rejects a lookup that names anything outside it,
+so it is also the practical ceiling on how much one search can spend.
 
 ## Running it
 
@@ -151,7 +161,7 @@ to an existing Secret; the chart never contains values.
 
 `helm template` and `kubeconform` run in `just chart-check` and in
 `nix flake check`; the same check extracts the rendered ConfigMap and compares
-it byte-for-byte with `config/gtlds.txt`.
+both byte-for-byte with `config/gtlds.txt` and `config/tlds.jsonl`.
 
 ## Known limits and deliberate choices
 

@@ -82,6 +82,12 @@ pub struct JobView {
     pub job: Job,
     /// Results produced so far.
     pub results: Vec<DomainResult>,
+    /// Candidates the daemon has not started on.
+    #[serde(default)]
+    pub queued: usize,
+    /// Candidates currently on the wire at Porkbun.
+    #[serde(default)]
+    pub running: usize,
 }
 
 /// The data to enqueue.
@@ -380,7 +386,12 @@ impl Store {
             .map_err(StoreError::Sqlite)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::Sqlite)?;
-        Ok(Some(JobView { job, results }))
+        Ok(Some(JobView {
+            job,
+            results,
+            queued: 0,
+            running: 0,
+        }))
     }
 
     /// Job counts by state.

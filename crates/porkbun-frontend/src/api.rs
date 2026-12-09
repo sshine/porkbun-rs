@@ -3,7 +3,7 @@
 use gloo_net::http::Request;
 use serde_json::json;
 
-use crate::model::{Gtlds, JobView};
+use crate::model::{JobView, Tlds};
 
 async fn decode<T: serde::de::DeserializeOwned>(
     response: gloo_net::http::Response,
@@ -34,20 +34,20 @@ async fn decode<T: serde::de::DeserializeOwned>(
         .map_err(|error| format!("could not read the server's answer: {error}"))
 }
 
-/// The approved TLD list.
-pub async fn gtlds() -> Result<Vec<String>, String> {
-    let response = Request::get("/api/gtlds")
+/// The selectable suffix pool and its prices.
+pub async fn tlds() -> Result<Vec<crate::model::TldPrice>, String> {
+    let response = Request::get("/api/tlds")
         .send()
         .await
         .map_err(|error| format!("could not reach the server: {error}"))?;
-    decode::<Gtlds>(response).await.map(|gtlds| gtlds.tlds)
+    decode::<Tlds>(response).await.map(|tlds| tlds.tlds)
 }
 
-/// Submits an interactive lookup.
-pub async fn create_lookup(base: &str) -> Result<JobView, String> {
+/// Submits an interactive lookup for a base and a chosen set of suffixes.
+pub async fn create_lookup(base: &str, tlds: &[String]) -> Result<JobView, String> {
     let response = Request::post("/api/lookup")
         .header("Content-Type", "application/json")
-        .json(&json!({ "base": base }))
+        .json(&json!({ "base": base, "tlds": tlds }))
         .map_err(|error| format!("could not encode the request: {error}"))?
         .send()
         .await

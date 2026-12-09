@@ -66,7 +66,7 @@ run-web *args:
     static=$(nix build .#frontend --no-link --print-out-paths)
     cargo run --package porkbun-web -- \
         --static-root "$static" \
-        --gtlds config/gtlds.txt \
+        --tlds config/tlds.jsonl \
         --daemon-url http://127.0.0.1:8080 \
         --bind 127.0.0.1:8081 \
         --health-bind 127.0.0.1:9091 {{args}}
@@ -78,7 +78,7 @@ serve-e2e:
     cargo build --package porkbun-web
     export PORKBUN_WEB_BIN="$PWD/target/debug/porkbun-web"
     export PORKBUN_WEB_STATIC_ROOT="$(nix build .#frontend --no-link --print-out-paths)"
-    export PORKBUN_WEB_GTLDS="$PWD/config/gtlds.txt"
+    export PORKBUN_WEB_TLDS="$PWD/config/tlds.jsonl"
     exec bash e2e/serve-web.sh
 
 # Run the Playwright e2e suite; Playwright starts the fixture daemon and web service
@@ -88,7 +88,7 @@ e2e *args:
     cargo build --package porkbun-web
     export PORKBUN_WEB_BIN="$PWD/target/debug/porkbun-web"
     export PORKBUN_WEB_STATIC_ROOT="$(nix build .#frontend --no-link --print-out-paths)"
-    export PORKBUN_WEB_GTLDS="$PWD/config/gtlds.txt"
+    export PORKBUN_WEB_TLDS="$PWD/config/tlds.jsonl"
     playwright test -c e2e/playwright.config.ts {{args}}
 
 # Render the chart with a placeholder secret reference
@@ -97,18 +97,21 @@ chart-template:
         --namespace porkbun-rs \
         --set apiKeys.existingSecret=porkbun-rs-api-keys
 
-# Render the chart, validate it, and compare the ConfigMap with the source list
+# Render the chart, validate it, and compare the ConfigMaps with the sources
 chart-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    f=$(mktemp)
+    f=$(mktemp --suffix=.yaml)
     t=$(mktemp)
-    trap 'rm -f "$f" "$t"' EXIT
+    p=$(mktemp)
+    trap 'rm -f "$f" "$t" "$p"' EXIT
     helm template porkbun-rs deploy/helm/porkbun-rs \
         --namespace porkbun-rs \
         --set apiKeys.existingSecret=porkbun-rs-api-keys > "$f"
     yq -r 'select(.kind == "ConfigMap") | .data."gtlds.txt"' "$f" > "$t"
     diff -u config/gtlds.txt "$t"
+    yq -r 'select(.kind == "ConfigMap") | .data."tlds.jsonl"' "$f" > "$p"
+    diff -u config/tlds.jsonl "$p"
     kubeconform -strict -summary "$f"
 
 # Package the chart into dist/

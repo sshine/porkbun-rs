@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::error::ApiError;
-use crate::store::{Job, NewJob, Store};
+use crate::progress::Progress;
+use crate::store::{Job, JobView, NewJob, Store};
 
 /// Everything the handlers share.
 #[derive(Clone)]
@@ -33,6 +34,8 @@ pub struct AppState {
     pub notify: Arc<Notify>,
     /// The queue whose metrics are exposed.
     pub client: Arc<Client>,
+    /// Names currently on the wire, per job.
+    pub progress: Arc<Progress>,
     /// Unix seconds at startup.
     pub started_at: i64,
 }
@@ -68,6 +71,10 @@ struct CreateJob {
     base: String,
     #[serde(default)]
     priority: Option<Priority>,
+    /// The suffixes this job should cross the base with. Omitted means the
+    /// whole approved list, which keeps older callers working.
+    #[serde(default)]
+    tlds: Option<Vec<String>>,
 }
 
 async fn create_job(
@@ -76,7 +83,24 @@ async fn create_job(
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let base =
         BaseName::parse(&request.base).map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let tlds: Vec<String> = state.gtlds.iter().map(str::to_owned).collect();
+    let tlds: Vec<String> = match request.tlds {
+        None => state.gtlds.iter().map(str::to_owned).collect(),
+        Some(requested) => {
+            let mut seen = std::collections::BTreeSet::new();
+            for tld in &requested {
+                if !state.gtlds.contains(tld) {
+                    return Err(ApiError::bad_request(format!(
+                        "{tld} is not an approved TLD"
+                    )));
+                }
+                seen.insert(tld.trim().trim_start_matches('.').to_ascii_lowercase());
+            }
+            if seen.is_empty() {
+                return Err(ApiError::bad_request("no TLDs were selected"));
+            }
+            seen.into_iter().collect()
+        }
+    };
     if tlds.is_empty() {
         return Err(ApiError::internal("the gTLD list is empty"));
     }
@@ -117,9 +141,17 @@ async fn list_jobs(
 async fn get_job(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<crate::store::JobView>, ApiError> {
+) -> Result<Json<JobView>, ApiError> {
     match state.store.get(&id).map_err(ApiError::internal)? {
-        Some(view) => Ok(Json(view)),
+        Some(mut view) => {
+            view.running = state.progress.running(&id);
+            view.queued = view
+                .job
+                .total
+                .saturating_sub(view.job.completed)
+                .saturating_sub(view.running);
+            Ok(Json(view))
+        }
         None => Err(ApiError::not_found(format!("no job {id}"))),
     }
 }
@@ -262,6 +294,7 @@ mod tests {
             gtlds,
             notify: Arc::new(Notify::new()),
             client,
+            progress: Arc::new(Progress::default()),
             started_at: now_epoch(),
         }
     }
@@ -303,6 +336,37 @@ mod tests {
         let view = body_json(response).await;
         assert_eq!(view["base"], "coffee");
         assert_eq!(view["results"].as_array().expect("results").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_selected_subset_of_tlds_becomes_the_job() {
+        let app = router(state());
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/jobs")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"base":"coffee","tlds":["dev",".DEV"]}"#))
+            .expect("request");
+        let response = app.oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = body_json(response).await;
+        assert_eq!(created["total"], 1);
+        assert_eq!(created["tlds"], serde_json::json!(["dev"]));
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_tld_is_rejected() {
+        let app = router(state());
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/jobs")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"base":"coffee","tlds":["com","nope"]}"#))
+            .expect("request");
+        let response = app.oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().expect("error").contains("nope"));
     }
 
     #[tokio::test]

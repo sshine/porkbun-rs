@@ -51,7 +51,7 @@ impl DaemonClient {
     }
 
     /// Submits an interactive lookup.
-    pub async fn create_job(&self, base: &str) -> Result<Value, DaemonError> {
+    pub async fn create_job(&self, base: &str, tlds: &[String]) -> Result<Value, DaemonError> {
         let response = self
             .http
             .post(
@@ -62,6 +62,7 @@ impl DaemonClient {
             .json(&serde_json::json!({
                 "base": base,
                 "priority": "interactive",
+                "tlds": tlds,
             }))
             .send()
             .await

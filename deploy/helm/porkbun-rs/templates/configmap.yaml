@@ -6,7 +6,11 @@ metadata:
   labels:
     {{- include "porkbun-rs.labels" . | nindent 4 }}
 data:
-  # The same file as config/gtlds.txt. A test keeps them byte-identical; the
-  # frontend may only read what this ConfigMap supplies.
+  # The daemon's approved list: the same file as config/gtlds.txt, kept
+  # byte-identical by a test. The daemon accepts only suffixes on this list.
   {{ .Values.gtlds.fileName }}: |-
-{{ .Files.Get "files/gtlds.txt" | indent 4 }}
+{{ .Files.Get "files/gtlds-full.txt" | indent 4 }}
+  # The searchable pool the browser may choose from, with prices. The web
+  # service serves this at /api/tlds and rejects a lookup for anything else.
+  {{ .Values.gtlds.poolFileName }}: |-
+{{ .Files.Get "files/gtlds-prices.jsonl" | indent 4 }}

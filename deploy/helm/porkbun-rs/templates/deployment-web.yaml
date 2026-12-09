@@ -1,5 +1,5 @@
 {{- $fullName := include "porkbun-rs.fullname" . -}}
-{{- $gtlds := printf "%s/%s" .Values.gtlds.mountPath .Values.gtlds.fileName -}}
+{{- $pool := printf "%s/%s" .Values.gtlds.mountPath .Values.gtlds.poolFileName -}}
 {{- $daemonURL := default (printf "http://%s:%v" (include "porkbun-rs.daemonService" .) .Values.daemon.port) .Values.web.daemonUrl -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -64,7 +64,7 @@ spec:
           command: ["/bin/porkbun-web"]
           args:
             - --check-config
-            - --gtlds={{ $gtlds }}
+            - --tlds={{ $pool }}
             - --static-root=/usr/share/porkbun-rs
             - --daemon-url={{ $daemonURL }}
           resources:
@@ -92,7 +92,7 @@ spec:
             - --bind=0.0.0.0:{{ .Values.web.port }}
             - --health-bind=0.0.0.0:{{ .Values.web.healthPort }}
             - --daemon-url={{ $daemonURL }}
-            - --gtlds={{ $gtlds }}
+            - --tlds={{ $pool }}
             - --static-root=/usr/share/porkbun-rs
             - --log={{ .Values.web.logLevel }}
           ports:

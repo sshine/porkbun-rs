@@ -11,6 +11,7 @@
 pub mod check;
 pub mod domain;
 pub mod gtld;
+pub mod pool;
 pub mod price;
 pub mod sort;
 
@@ -20,6 +21,7 @@ pub mod ns;
 pub use check::{DomainResult, DomainStatus, PriceSource};
 pub use domain::{BaseName, DomainError, DomainName};
 pub use gtld::{GtldError, GtldList};
+pub use pool::{PoolEntry, PoolError, TldPool};
 pub use price::{Price, PriceError, PriceTable, TldPrice};
 pub use sort::{SortMode, sort_results};
 

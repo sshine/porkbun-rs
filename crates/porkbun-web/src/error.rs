@@ -11,6 +11,9 @@ use crate::daemon::DaemonError;
 /// Anything that can stop the web service from starting.
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
+    /// The suffix pool could not be loaded.
+    #[error("could not load the TLD pool")]
+    Pool(#[from] porkbun_core::PoolError),
     /// The gTLD list could not be loaded.
     #[error("could not load the gTLD list")]
     Gtld(#[from] GtldError),
