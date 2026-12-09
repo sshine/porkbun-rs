@@ -1,0 +1,136 @@
+{{- $fullName := include "domain-service.fullname" . -}}
+{{- $pool := printf "%s/%s" .Values.gtlds.mountPath .Values.gtlds.poolFileName -}}
+{{- $daemonURL := default (printf "http://%s:%v" (include "domain-service.daemonService" .) .Values.daemon.port) .Values.web.daemonUrl -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-web
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "domain-service.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  replicas: {{ .Values.web.replicaCount }}
+  strategy:
+    type: RollingUpdate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "domain-service.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: web
+  template:
+    metadata:
+      labels:
+        {{- include "domain-service.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: web
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        {{- if .Values.web.checkConfig }}
+        - name: check-config
+          image: {{ include "domain-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/domain-service"]
+          args:
+            - --check-config
+            - --tlds={{ $pool }}
+            - --static-root=/usr/share/domain-service
+            - --daemon-url={{ $daemonURL }}
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: gtlds
+              mountPath: {{ .Values.gtlds.mountPath }}
+              readOnly: true
+        {{- end }}
+      containers:
+        - name: web
+          image: {{ include "domain-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/domain-service"]
+          args:
+            - --bind=0.0.0.0:{{ .Values.web.port }}
+            - --health-bind=0.0.0.0:{{ .Values.web.healthPort }}
+            - --daemon-url={{ $daemonURL }}
+            - --tlds={{ $pool }}
+            - --static-root=/usr/share/domain-service
+            - --log={{ .Values.web.logLevel }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.web.port }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .Values.web.healthPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 30
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.web.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: gtlds
+              mountPath: {{ .Values.gtlds.mountPath }}
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: gtlds
+          configMap:
+            name: {{ include "domain-service.gtldsConfigMap" . }}
+        - name: tmp
+          emptyDir: {}

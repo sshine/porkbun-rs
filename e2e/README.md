@@ -1,7 +1,7 @@
 # Browser end-to-end tests
 
-The suite drives the real `porkbun-web` and the real wasm bundle, with a
-deterministic fixture daemon standing in for `porkbund`. It makes no Porkbun
+The suite drives the real `domain-service` and the real wasm bundle, with a
+deterministic fixture daemon standing in for `domaind`. It makes no Porkbun
 call and needs no credentials.
 
 ## Run it
@@ -11,7 +11,7 @@ $ nix develop
 $ just e2e
 ```
 
-`just e2e` builds `porkbun-web`, builds the frontend with Nix, then runs
+`just e2e` builds `domain-service`, builds the frontend with Nix, then runs
 Playwright. Playwright starts both servers itself:
 
 - `fixture-daemon.mjs` on `127.0.0.1:18080`

@@ -19,9 +19,9 @@ jobs:
       - name: Build dependencies for rusqlite and aws-lc-sys
         run: sudo apt-get update && sudo apt-get install -y cmake nasm
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --exclude porkbun-frontend --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude porkbun-frontend
-      - run: cargo clippy --package porkbun-frontend --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --workspace --exclude domain-service-frontend --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude domain-service-frontend
+      - run: cargo clippy --package domain-service-frontend --target wasm32-unknown-unknown -- -D warnings
 
   nix:
     runs-on: ubuntu-latest

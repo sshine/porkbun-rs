@@ -1,6 +1,6 @@
 // The Playwright runner, from the flake: no package.json, no npm script.
 //
-// Two servers: a deterministic fixture daemon, and the real porkbun-web
+// Two servers: a deterministic fixture daemon, and the real domain-service
 // serving the real wasm bundle. The fixture advances a job through
 // queued -> running -> done so the suite can assert the live states.
 import { defineConfig, devices } from "@playwright/test";

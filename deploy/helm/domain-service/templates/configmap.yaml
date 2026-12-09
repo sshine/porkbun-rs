@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "domain-service.gtldsConfigMap" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "domain-service.labels" . | nindent 4 }}
+data:
+  # The daemon's approved list: the same file as config/gtlds.txt, kept
+  # byte-identical by a test. The daemon accepts only suffixes on this list.
+  {{ .Values.gtlds.fileName }}: |-
+{{ .Files.Get "files/gtlds-full.txt" | indent 4 }}
+  # The searchable pool the browser may choose from, with prices. The web
+  # service serves this at /api/tlds and rejects a lookup for anything else.
+  {{ .Values.gtlds.poolFileName }}: |-
+{{ .Files.Get "files/gtlds-prices.jsonl" | indent 4 }}

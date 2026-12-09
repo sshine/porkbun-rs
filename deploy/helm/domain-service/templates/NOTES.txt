@@ -1,0 +1,13 @@
+domain-service is running.
+
+The web service is {{ include "domain-service.fullname" . }} on port {{ .Values.service.webPort }}.
+The daemon is {{ include "domain-service.daemonService" . }} on port {{ .Values.service.daemonPort }}.
+
+The chart expects a Secret named {{ .Values.apiKeys.existingSecret | default "<apiKeys.existingSecret>" }}
+with the keys {{ .Values.apiKeys.apiKeyKey }} and {{ .Values.apiKeys.secretApiKeyKey }}.
+It never holds the values itself.
+
+The ConfigMap {{ include "domain-service.gtldsConfigMap" . }} supplies both lists: the
+daemon's approved suffixes ({{ .Values.gtlds.fileName }}, from files/gtlds-full.txt) and
+the browser's searchable pool with prices ({{ .Values.gtlds.poolFileName }}, from
+files/gtlds-prices.jsonl). The frontend can only read what that ConfigMap supplies.

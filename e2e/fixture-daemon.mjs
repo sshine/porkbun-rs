@@ -1,4 +1,4 @@
-// A deterministic stand-in for porkbund, for the browser suite.
+// A deterministic stand-in for domaind, for the browser suite.
 //
 // It speaks the daemon's small JSON API and advances a job through queued ->
 // running -> done on successive reads. No Porkbun call, no credentials, no
@@ -110,7 +110,7 @@ const server = http.createServer(async (request, response) => {
     return send(
       response,
       200,
-      "# TYPE porkbun_queue_queued gauge\nporkbun_queue_queued 0\n",
+      "# TYPE domain_service_queue_queued gauge\ndomain_service_queue_queued 0\n",
       "text/plain",
     );
   }

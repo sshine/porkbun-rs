@@ -1,0 +1,168 @@
+{{- $fullName := include "domain-service.fullname" . -}}
+{{- $gtlds := printf "%s/%s" .Values.gtlds.mountPath .Values.gtlds.fileName -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-daemon
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "domain-service.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  replicas: {{ .Values.daemon.replicaCount }}
+  # The database is a ReadWriteOnce volume; two pods cannot roll past each
+  # other on it. Jobs are persisted, so a restart resumes rather than loses.
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "domain-service.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: daemon
+  template:
+    metadata:
+      labels:
+        {{- include "domain-service.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: daemon
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        {{- if .Values.daemon.checkConfig }}
+        - name: check-config
+          image: {{ include "domain-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/domaind"]
+          args:
+            - --check-config
+            - --gtlds={{ $gtlds }}
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: gtlds
+              mountPath: {{ .Values.gtlds.mountPath }}
+              readOnly: true
+        {{- end }}
+      containers:
+        - name: daemon
+          image: {{ include "domain-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/domaind"]
+          args:
+            - --bind=0.0.0.0:{{ .Values.daemon.port }}
+            - --health-bind=0.0.0.0:{{ .Values.daemon.healthPort }}
+            - --database=/var/lib/domain-service/domain-service.db
+            - --gtlds={{ $gtlds }}
+            - --dns-resolver={{ .Values.daemon.dnsResolvers }}
+            - --ns-authoritative={{ .Values.daemon.nsAuthoritative }}
+            - --ns-concurrency={{ .Values.daemon.nsConcurrency }}
+            - --bulk-limit={{ .Values.daemon.bulkLimit }}
+            - --bulk-window={{ .Values.daemon.bulkWindow }}
+            - --single-limit={{ .Values.daemon.singleLimit }}
+            - --single-window={{ .Values.daemon.singleWindow }}
+            - --rate-limit-max-wait={{ .Values.daemon.rateLimitMaxWait }}
+            - --max-retries={{ .Values.daemon.maxRetries }}
+            - --queue-capacity={{ .Values.daemon.queueCapacity }}
+            - --queue-linger-ms={{ .Values.daemon.queueLingerMs }}
+            - --log={{ .Values.daemon.logLevel }}
+          env:
+            - name: PORKBUN_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "apiKeys.existingSecret is required" .Values.apiKeys.existingSecret }}
+                  key: {{ .Values.apiKeys.apiKeyKey }}
+            - name: PORKBUN_SECRET_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "apiKeys.existingSecret is required" .Values.apiKeys.existingSecret }}
+                  key: {{ .Values.apiKeys.secretApiKeyKey }}
+            - name: TMPDIR
+              value: /tmp
+          ports:
+            - name: http
+              containerPort: {{ .Values.daemon.port }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .Values.daemon.healthPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 30
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.daemon.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/domain-service
+            - name: gtlds
+              mountPath: {{ .Values.gtlds.mountPath }}
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          {{- if .Values.daemon.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $fullName }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: gtlds
+          configMap:
+            name: {{ include "domain-service.gtldsConfigMap" . }}
+        - name: tmp
+          emptyDir: {}

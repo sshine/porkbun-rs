@@ -34,8 +34,8 @@
 
           # Two clippy passes, one per target: the host-side workspace, and
           # the one crate that compiles for the browser.
-          clippy-native.check = "cargo clippy --workspace --exclude porkbun-frontend --all-targets -- -D warnings";
-          clippy-wasm.check = "cargo clippy --package porkbun-frontend --target wasm32-unknown-unknown -- -D warnings";
+          clippy-native.check = "cargo clippy --workspace --exclude domain-service-frontend --all-targets -- -D warnings";
+          clippy-wasm.check = "cargo clippy --package domain-service-frontend --target wasm32-unknown-unknown -- -D warnings";
           lock-check.check = "cargo metadata --locked --format-version 1 > /dev/null";
         };
 

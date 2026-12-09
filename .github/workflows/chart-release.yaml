@@ -44,10 +44,10 @@ jobs:
         run: |
           set -x
           # The chart lives under the sshine/charts namespace, so the package
-          # name is charts/porkbun-rs. Try the documented spellings; a public
+          # name is charts/domain-service. Try the documented spellings; a public
           # package is what lets the cluster's vendor-check run without a GHCR
           # credential.
-          gh api --method PATCH "/user/packages/container/charts%2Fporkbun-rs" \
+          gh api --method PATCH "/user/packages/container/charts%2Fdomain-service" \
             -f visibility=public || true
-          gh api --method PATCH "/user/packages/container/porkbun-rs" \
+          gh api --method PATCH "/user/packages/container/domain-service" \
             -f visibility=public || true

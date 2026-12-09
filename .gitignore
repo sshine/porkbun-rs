@@ -19,7 +19,7 @@
 *.db-wal
 
 # Frontend build output
-/crates/porkbun-frontend/dist/
+/crates/domain-service-frontend/dist/
 
 # End-to-end run artifacts
 /.e2e/

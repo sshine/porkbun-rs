@@ -1,0 +1,101 @@
+# The chart renders workloads and a Service; the HTTPRoute, the database
+# volume class and the Vault wiring are the cluster's business.
+
+image:
+  repository: ghcr.io/sshine/domain-service
+  # Empty means the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Secret references only. The chart never holds a credential.
+apiKeys:
+  existingSecret: ""
+  apiKeyKey: api-key
+  secretApiKeyKey: secret-api-key
+
+# The lists the daemon and the web service read. The chart renders them from
+# files/, kept byte-identical to config/ by a test: the daemon gets the full
+# approved list, the browser the searchable pool with prices.
+gtlds:
+  mountPath: /etc/domain-service
+  fileName: gtlds.txt
+  poolFileName: tlds.jsonl
+
+service:
+  type: ClusterIP
+  webPort: 80
+  daemonPort: 8080
+  healthPort: 9090
+
+daemon:
+  replicaCount: 1
+  port: 8080
+  healthPort: 9090
+  logLevel: "domaind=info,porkbun_api=info"
+  dnsResolvers: "1.1.1.1,8.8.8.8"
+  nsAuthoritative: true
+  nsConcurrency: 8
+  bulkLimit: 200
+  bulkWindow: 60
+  singleLimit: 10
+  singleWindow: 10
+  rateLimitMaxWait: 120
+  maxRetries: 3
+  queueCapacity: 1024
+  queueLingerMs: 50
+  checkConfig: true
+
+  persistence:
+    enabled: true
+    size: 1Gi
+    storageClass: ""
+    accessMode: ReadWriteOnce
+
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+
+web:
+  replicaCount: 2
+  port: 8080
+  healthPort: 9090
+  logLevel: "domain_service=info,tower_http=warn"
+  # Empty means the chart's daemon Service.
+  daemonUrl: ""
+  checkConfig: true
+
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+commonLabels: {}
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+terminationGracePeriodSeconds: 30

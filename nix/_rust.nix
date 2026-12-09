@@ -48,25 +48,25 @@ let
   };
 
   nativeArgs = common // {
-    cargoExtraArgs = "--locked --workspace --exclude porkbun-frontend";
+    cargoExtraArgs = "--locked --workspace --exclude domain-service-frontend";
   };
 
   cargoArtifacts = craneLib.buildDepsOnly (
     nativeArgs
     // {
-      pname = "porkbun-rs-deps";
+      pname = "domain-service-deps";
     }
   );
 
   wasmArgs = common // {
     CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
-    cargoExtraArgs = "--locked --package porkbun-frontend";
+    cargoExtraArgs = "--locked --package domain-service-frontend";
   };
 
   wasmDeps = craneLib.buildDepsOnly (
     wasmArgs
     // {
-      pname = "porkbun-frontend-deps";
+      pname = "domain-service-frontend-deps";
     }
   );
 in

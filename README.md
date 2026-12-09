@@ -1,7 +1,9 @@
-# porkbun-rs
+# porkbun-rs and domain-service
 
-A domain-availability toolkit for the [Porkbun API v3][api]: a typed async
-client, a persistent lookup daemon, a web service, and a Leptos frontend.
+`porkbun-rs` is the [Porkbun API v3][api] lookup library: the typed async
+client and the shared domain, price and queue types. The service built on it is
+`domain-service`: a persistent daemon (`domaind`), an Axum web service, a Leptos
+frontend, and a Helm chart.
 
 The short version: enter a base name, see every approved TLD with availability,
 registration price, renewal price and the status Porkbun actually reported.
@@ -12,10 +14,10 @@ registration price, renewal price and the status Porkbun actually reported.
 | --- | --- |
 | `crates/porkbun-core` | Domain, gTLD, price and result types; client-side sorting; the NS pre-filter. No HTTP. |
 | `crates/porkbun-api` | The async Porkbun client, its bounded priority queue, the rate limiter, retries and the price cache. |
-| `crates/porkbund` | The daemon: persisted jobs, the NS pre-filter, the Porkbun pipeline, an internal JSON API and Prometheus metrics. |
-| `crates/porkbun-web` | Axum web service: serves the Leptos bundle, proxies lookups to the daemon, exposes the searchable TLD pool and proxies metrics. |
-| `crates/porkbun-frontend` | Leptos 0.8 CSR, compiled to WebAssembly and served as static files. |
-| `deploy/helm/porkbun-rs` | The chart: daemon, web service, Services, the gTLD ConfigMap, probes, resources and PDBs. It never holds a secret. |
+| `crates/domaind` | The daemon: persisted jobs, the NS pre-filter, the Porkbun pipeline, an internal JSON API and Prometheus metrics. |
+| `crates/domain-service` | Axum web service: serves the Leptos bundle, proxies lookups to the daemon, exposes the searchable TLD pool and proxies metrics. |
+| `crates/domain-service-frontend` | Leptos 0.8 CSR, compiled to WebAssembly and served as static files. |
+| `deploy/helm/domain-service` | The chart: daemon, web service, Services, the gTLD ConfigMap, probes, resources and PDBs. It never holds a secret. |
 | `e2e` | Playwright suite against the real web service and a deterministic fixture daemon. |
 | `config/gtlds.txt` | Porkbun's full approved suffix list, one per line; the daemon accepts nothing else. Shipped as a ConfigMap. |
 | `config/tlds.jsonl` | The searchable pool the browser may choose from, one compact JSON object per line with first-year and renewal prices. Shipped as a ConfigMap and generated from the Porkbun price table. |
@@ -116,7 +118,7 @@ $ just run-web              # in another shell
 ```
 
 `seed-porkbun-keys` is the local keyring seed. The cluster's equivalent is
-`just seed-porkbun-rs-api-keys` in `kubenix-cluster`, which writes both keys to
+`just seed-domain-service-api-keys` in `kubenix-cluster`, which writes both keys to
 Vault for the VaultStaticSecret.
 
 `just run-daemon` injects the two credentials through `secretspec run`; they

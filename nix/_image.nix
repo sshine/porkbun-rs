@@ -12,11 +12,11 @@
   dockerTools,
   cacert,
   runCommand,
-  porkbund,
-  porkbun-web,
+  domaind,
+  domain-service,
   frontend,
   version,
-  name ? "ghcr.io/sshine/porkbun-rs",
+  name ? "ghcr.io/sshine/domain-service",
   tag ? "latest",
 }:
 dockerTools.streamLayeredImage {
@@ -25,11 +25,11 @@ dockerTools.streamLayeredImage {
   created = "1970-01-01T00:00:00Z";
 
   contents = [
-    porkbund
-    porkbun-web
+    domaind
+    domain-service
     cacert
-    (runCommand "porkbun-rs-image-etc" { } ''
-      mkdir -p $out/etc $out/usr/share/porkbun-rs $out/tmp $out/var/lib/porkbun-rs
+    (runCommand "domain-service-image-etc" { } ''
+      mkdir -p $out/etc $out/usr/share/domain-service $out/tmp $out/var/lib/domain-service
       chmod 1777 $out/tmp
 
       # Without nsswitch.conf glibc does not consult DNS, and the daemon's
@@ -41,7 +41,7 @@ dockerTools.streamLayeredImage {
       echo 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin' > $out/etc/passwd
       echo 'nogroup:x:65534:' > $out/etc/group
 
-      cp -r ${frontend}/* $out/usr/share/porkbun-rs/
+      cp -r ${frontend}/* $out/usr/share/domain-service/
     '')
   ];
 
@@ -59,7 +59,7 @@ dockerTools.streamLayeredImage {
       "org.opencontainers.image.source" = "https://github.com/sshine/porkbun-rs";
       "org.opencontainers.image.licenses" = "MIT OR Apache-2.0";
       "org.opencontainers.image.description" =
-        "Porkbun domain availability lookup daemon and web service";
+        "domain-service: domain availability lookup daemon and web service";
       "org.opencontainers.image.version" = version;
     };
   };

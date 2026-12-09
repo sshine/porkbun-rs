@@ -1,5 +1,5 @@
 {
-  description = "porkbun-rs — domain availability and prices through the Porkbun API";
+  description = "porkbun-rs — the Porkbun lookup library and the domain-service";
 
   inputs = {
     nixpkgs.url = "https://nixos.org/channels/nixpkgs-unstable/nixexprs.tar.xz";

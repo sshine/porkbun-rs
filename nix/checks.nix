@@ -35,7 +35,7 @@
       # Kubeconform normally downloads schemas from raw.githubusercontent.com,
       # which the Nix sandbox cannot reach. Pin the five schemas the chart
       # actually renders, from one commit of yannh/kubernetes-json-schema.
-      schemaDir = pkgs.linkFarm "porkbun-rs-k8s-schemas" [
+      schemaDir = pkgs.linkFarm "domain-service-k8s-schemas" [
         {
           name = "configmap-v1.json";
           path = pkgs.fetchurl {
@@ -74,7 +74,7 @@
       ];
 
       e2e =
-        pkgs.runCommand "porkbun-rs-e2e"
+        pkgs.runCommand "domain-service-e2e"
           {
             nativeBuildInputs = [
               playwright.playwright-test
@@ -84,9 +84,9 @@
             PLAYWRIGHT_BROWSERS_PATH = "${playwright.browsers}";
             PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
             FONTCONFIG_FILE = fontsConf;
-            PORKBUN_WEB_BIN = "${self'.packages.porkbun-web}/bin/porkbun-web";
-            PORKBUN_WEB_STATIC_ROOT = "${self'.packages.frontend}";
-            PORKBUN_WEB_TLDS = "${../config/tlds.jsonl}";
+            DOMAIN_SERVICE_BIN = "${self'.packages.domain-service}/bin/domain-service";
+            DOMAIN_SERVICE_STATIC_ROOT = "${self'.packages.frontend}";
+            DOMAIN_SERVICE_TLDS = "${../config/tlds.jsonl}";
             SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
             CI = "1";
           }
@@ -100,7 +100,7 @@
           '';
 
       chartRenders =
-        pkgs.runCommand "porkbun-rs-chart-renders"
+        pkgs.runCommand "domain-service-chart-renders"
           {
             nativeBuildInputs = [
               pkgs.kubernetes-helm
@@ -109,9 +109,9 @@
             ];
           }
           ''
-            helm template porkbun-rs ${../deploy/helm/porkbun-rs} \
-              --namespace porkbun-rs \
-              --set apiKeys.existingSecret=porkbun-rs-api-keys \
+            helm template domain-service ${../deploy/helm/domain-service} \
+              --namespace domain-service \
+              --set apiKeys.existingSecret=domain-service-api-keys \
               > rendered.yaml
 
             # The ConfigMap is generated from files/. Each list must equal the
@@ -129,37 +129,37 @@
             touch $out
           '';
 
-      configSync = pkgs.runCommand "porkbun-rs-config-sync" { } ''
-        cmp ${../config/gtlds.txt} ${../deploy/helm/porkbun-rs/files/gtlds-full.txt}
-        cmp ${../config/tlds.jsonl} ${../deploy/helm/porkbun-rs/files/gtlds-prices.jsonl}
+      configSync = pkgs.runCommand "domain-service-config-sync" { } ''
+        cmp ${../config/gtlds.txt} ${../deploy/helm/domain-service/files/gtlds-full.txt}
+        cmp ${../config/tlds.jsonl} ${../deploy/helm/domain-service/files/gtlds-prices.jsonl}
         touch $out
       '';
 
-      frontendBoots = pkgs.runCommand "porkbun-rs-frontend-boots" { } ''
-        grep -q porkbun_frontend.js ${self'.packages.frontend}/index.html
-        test -f ${self'.packages.frontend}/porkbun_frontend.js
+      frontendBoots = pkgs.runCommand "domain-service-frontend-boots" { } ''
+        grep -q domain_service_frontend.js ${self'.packages.frontend}/index.html
+        test -f ${self'.packages.frontend}/domain_service_frontend.js
         test -f ${self'.packages.frontend}/style.css
         touch $out
       '';
 
-      porkbundCheck =
-        pkgs.runCommand "porkbund-check-config"
+      domaindCheck =
+        pkgs.runCommand "domaind-check-config"
           {
-            nativeBuildInputs = [ self'.packages.porkbund ];
+            nativeBuildInputs = [ self'.packages.domaind ];
           }
           ''
-            porkbund --check-config --gtlds=${../config/gtlds.txt}
+            domaind --check-config --gtlds=${../config/gtlds.txt}
             touch $out
           '';
 
       webCheck =
-        pkgs.runCommand "porkbun-web-check-config"
+        pkgs.runCommand "domain-service-check-config"
           {
-            nativeBuildInputs = [ self'.packages.porkbun-web ];
+            nativeBuildInputs = [ self'.packages.domain-service ];
             SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           }
           ''
-            porkbun-web --check-config \
+            domain-service --check-config \
               --tlds=${../config/tlds.jsonl} \
               --static-root=${self'.packages.frontend} \
               --daemon-url=http://127.0.0.1:8080
@@ -169,8 +169,8 @@
     {
       checks = {
         inherit (self'.packages)
-          porkbund
-          porkbun-web
+          domaind
+          domain-service
           frontend
           chart
           ;
@@ -178,7 +178,7 @@
         cargo-test = craneLib.cargoTest (
           nativeArgs
           // {
-            pname = "porkbun-rs-test";
+            pname = "domain-service-test";
             inherit cargoArtifacts;
           }
         );
@@ -186,7 +186,7 @@
         cargo-clippy = craneLib.cargoClippy (
           nativeArgs
           // {
-            pname = "porkbun-rs-clippy";
+            pname = "domain-service-clippy";
             inherit cargoArtifacts;
             cargoClippyExtraArgs = "--all-targets -- -D warnings";
           }
@@ -195,9 +195,9 @@
         cargo-clippy-wasm = craneLib.cargoClippy (
           wasmArgs
           // {
-            pname = "porkbun-frontend-clippy";
+            pname = "domain-service-frontend-clippy";
             cargoArtifacts = wasmDeps;
-            cargoClippyExtraArgs = "--package porkbun-frontend --target wasm32-unknown-unknown -- -D warnings";
+            cargoClippyExtraArgs = "--package domain-service-frontend --target wasm32-unknown-unknown -- -D warnings";
           }
         );
 
@@ -206,7 +206,7 @@
           chartRenders
           configSync
           frontendBoots
-          porkbundCheck
+          domaindCheck
           webCheck
           ;
       }

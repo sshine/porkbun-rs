@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # Starts the real web service for Playwright.
 #
-# `just e2e` supplies PORKBUN_WEB_BIN, PORKBUN_WEB_STATIC_ROOT and
-# PORKBUN_WEB_TLDS; the Nix check supplies the same variables from store
+# `just e2e` supplies DOMAIN_SERVICE_BIN, DOMAIN_SERVICE_STATIC_ROOT and
+# DOMAIN_SERVICE_TLDS; the Nix check supplies the same variables from store
 # paths. The defaults make a hand-run possible after `cargo build`.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/.." && pwd)"
 
-bin="${PORKBUN_WEB_BIN:-$root/target/debug/porkbun-web}"
-static="${PORKBUN_WEB_STATIC_ROOT:-$root/crates/porkbun-frontend/dist}"
-tlds="${PORKBUN_WEB_TLDS:-$root/config/tlds.jsonl}"
+bin="${DOMAIN_SERVICE_BIN:-$root/target/debug/domain-service}"
+static="${DOMAIN_SERVICE_STATIC_ROOT:-$root/crates/domain-service-frontend/dist}"
+tlds="${DOMAIN_SERVICE_TLDS:-$root/config/tlds.jsonl}"
 
 if [[ ! -x "$bin" ]]; then
-  echo "porkbun-web is not built at $bin; run 'just e2e' or 'cargo build -p porkbun-web'" >&2
+  echo "domain-service is not built at $bin; run 'just e2e' or 'cargo build -p domain-service'" >&2
   exit 1
 fi
 if [[ ! -d "$static" ]]; then
@@ -28,4 +28,4 @@ exec "$bin" \
   --daemon-url http://127.0.0.1:18080 \
   --tlds "$tlds" \
   --static-root "$static" \
-  --log "porkbun_web=warn,tower_http=warn"
+  --log "domain_service=warn,tower_http=warn"

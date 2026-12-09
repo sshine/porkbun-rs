@@ -14,9 +14,7 @@
       };
       inherit (rust)
         craneLib
-        src
         version
-        nativeArgs
         cargoArtifacts
         wasmArgs
         wasmDeps
@@ -30,14 +28,14 @@
           inherit cargoArtifacts;
         };
 
-      porkbund = craneLib.buildPackage (
-        packageArgs "porkbund"
+      domaind = craneLib.buildPackage (
+        packageArgs "domaind"
         // {
-          pname = "porkbund";
+          pname = "domaind";
           meta = {
-            description = "Porkbun lookup daemon with a persisted, rate-limited queue";
+            description = "domain-service daemon with a persisted, rate-limited queue";
             homepage = "https://github.com/sshine/porkbun-rs";
-            mainProgram = "porkbund";
+            mainProgram = "domaind";
             license = with lib.licenses; [
               mit
               asl20
@@ -47,14 +45,14 @@
         }
       );
 
-      porkbun-web = craneLib.buildPackage (
-        packageArgs "porkbun-web"
+      domain-service = craneLib.buildPackage (
+        packageArgs "domain-service"
         // {
-          pname = "porkbun-web";
+          pname = "domain-service";
           meta = {
-            description = "Porkbun lookup web service and Leptos WASM bundle";
+            description = "domain-service web service and Leptos WASM bundle";
             homepage = "https://github.com/sshine/porkbun-rs";
-            mainProgram = "porkbun-web";
+            mainProgram = "domain-service";
             license = with lib.licenses; [
               mit
               asl20
@@ -82,64 +80,64 @@
         };
       };
 
-      porkbun-frontend-wasm = craneLib.buildPackage (
+      domain-service-frontend-wasm = craneLib.buildPackage (
         wasmArgs
         // {
-          pname = "porkbun-frontend-wasm";
+          pname = "domain-service-frontend-wasm";
           cargoArtifacts = wasmDeps;
           doCheck = false;
           installPhase = ''
             runHook preInstall
             mkdir -p $out
-            cp target/wasm32-unknown-unknown/release/porkbun-frontend.wasm $out/
+            cp target/wasm32-unknown-unknown/release/domain-service-frontend.wasm $out/
             runHook postInstall
           '';
           meta = {
-            description = "The Porkbun lookup frontend, compiled to wasm32";
+            description = "domain-service frontend, compiled to wasm32";
             platforms = lib.platforms.unix;
           };
         }
       );
 
       # The browser-visible bundle: wasm-bindgen glue plus the static shell,
-      # laid out as porkbun-web serves it.
+      # laid out as domain-service serves it.
       frontend = pkgs.stdenv.mkDerivation {
-        pname = "porkbun-rs-frontend";
+        pname = "domain-service-frontend";
         inherit version;
         dontUnpack = true;
         nativeBuildInputs = [ wasmBindgen ];
         buildPhase = ''
           runHook preBuild
           mkdir -p $out
-          # --out-name: index.html imports porkbun_frontend.js, and the crate's
-          # binary is porkbun-frontend.wasm. The name is the contract between
+          # --out-name: index.html imports domain_service_frontend.js, and the crate's
+          # binary is domain-service-frontend.wasm. The name is the contract between
           # the two builds.
-          wasm-bindgen --target web --out-name porkbun_frontend \
-            --out-dir $out ${porkbun-frontend-wasm}/porkbun-frontend.wasm
-          cp ${../crates/porkbun-frontend/web}/*.* $out/
+          wasm-bindgen --target web --out-name domain_service_frontend \
+            --out-dir $out ${domain-service-frontend-wasm}/domain-service-frontend.wasm
+          cp ${../crates/domain-service-frontend/web}/*.* $out/
           runHook postBuild
         '';
         installPhase = "true";
         meta = {
-          description = "The porkbun-rs frontend, as static files";
+          description = "The domain-service frontend, as static files";
           platforms = lib.platforms.unix;
         };
       };
 
       chart =
-        pkgs.runCommand "porkbun-rs-chart"
+        pkgs.runCommand "domain-service-chart"
           {
             nativeBuildInputs = [ pkgs.kubernetes-helm ];
           }
           ''
             mkdir -p $out
-            helm package ${../deploy/helm/porkbun-rs} --destination $out
+            helm package ${../deploy/helm/domain-service} --destination $out
           '';
 
       image = pkgs.callPackage ./_image.nix {
         inherit
-          porkbund
-          porkbun-web
+          domaind
+          domain-service
           frontend
           version
           ;
@@ -147,10 +145,10 @@
     in
     {
       packages = {
-        default = porkbund;
+        default = domaind;
         inherit
-          porkbund
-          porkbun-web
+          domaind
+          domain-service
           frontend
           chart
           ;
@@ -162,18 +160,18 @@
       apps = {
         default = {
           type = "app";
-          program = lib.getExe porkbund;
-          meta.description = "Run the Porkbun lookup daemon";
+          program = lib.getExe domaind;
+          meta.description = "Run the domain-service daemon";
         };
-        porkbund = {
+        domaind = {
           type = "app";
-          program = lib.getExe porkbund;
-          meta.description = "Run the Porkbun lookup daemon";
+          program = lib.getExe domaind;
+          meta.description = "Run the domain-service daemon";
         };
-        porkbun-web = {
+        domain-service = {
           type = "app";
-          program = lib.getExe porkbun-web;
-          meta.description = "Run the Porkbun lookup web service";
+          program = lib.getExe domain-service;
+          meta.description = "Run the domain-service web service";
         };
       };
     };
