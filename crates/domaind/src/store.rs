@@ -5,6 +5,7 @@
 //! in `queued` on startup: a Porkbun availability check is a read, so replaying
 //! one is safe and cheaper than losing the work.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -116,6 +117,9 @@ pub struct JobCounts {
 
 /// Seconds a batch job may wait behind interactive work before it is promoted.
 const BATCH_STARVATION_GRACE: i64 = 30;
+
+/// How long a stored domain result may answer a new lookup without a check.
+pub const CACHE_TTL_SECONDS: i64 = 6 * 60 * 60;
 
 /// A SQLite-backed store. Cheap to clone: clones share one connection behind
 /// a mutex.
@@ -394,6 +398,42 @@ impl Store {
         }))
     }
 
+    /// The newest stored result per domain, for names checked at or after
+    /// `since`.
+    ///
+    /// A cache hit crosses jobs: any earlier lookup of the same name is enough,
+    /// so adding one suffix to a selection checks only that suffix. The caller
+    /// decides how to label a hit; the row keeps its original `checked_at` so
+    /// its age is still honest.
+    pub fn cached_results(
+        &self,
+        domains: &[String],
+        since: i64,
+    ) -> Result<HashMap<String, DomainResult>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT domain, tld, status, registration_cents, renewal_cents,
+                        price_source, checked_at, reason
+                 FROM results
+                 WHERE domain = ?1 AND checked_at >= ?2
+                 ORDER BY checked_at DESC
+                 LIMIT 1",
+            )
+            .map_err(StoreError::Sqlite)?;
+        let mut cached = HashMap::new();
+        for domain in domains {
+            let row = stmt
+                .query_row(params![domain, since], row_to_result)
+                .optional()
+                .map_err(StoreError::Sqlite)?;
+            if let Some(row) = row {
+                cached.insert(domain.clone(), row);
+            }
+        }
+        Ok(cached)
+    }
+
     /// Job counts by state.
     pub fn counts(&self) -> Result<JobCounts, StoreError> {
         let conn = self.conn();
@@ -668,6 +708,45 @@ mod tests {
         let view = store.get(&job.id).expect("get").expect("a job");
         assert_eq!(view.results[0].status, DomainStatus::Invalid);
         assert_eq!(view.results[0].reason.as_deref(), Some("Unsupported TLD"));
+    }
+
+    #[test]
+    fn cached_results_use_the_newest_row_inside_the_window() {
+        let store = Store::in_memory().expect("store");
+        let first = store
+            .enqueue(job("coffee", Priority::Interactive))
+            .expect("enqueue");
+        let second = store
+            .enqueue(job("coffee", Priority::Interactive))
+            .expect("enqueue");
+        store
+            .save_result(
+                &first.id,
+                &DomainResult {
+                    checked_at: 100,
+                    ..result("coffee.com")
+                },
+            )
+            .expect("save");
+        store
+            .save_result(
+                &second.id,
+                &DomainResult {
+                    checked_at: 200,
+                    ..result("coffee.com")
+                },
+            )
+            .expect("save");
+
+        let cached = store
+            .cached_results(&["coffee.com".to_owned()], 150)
+            .expect("cache");
+        assert_eq!(cached["coffee.com"].checked_at, 200);
+
+        let expired = store
+            .cached_results(&["coffee.com".to_owned()], 250)
+            .expect("cache");
+        assert!(expired.is_empty());
     }
 
     #[test]

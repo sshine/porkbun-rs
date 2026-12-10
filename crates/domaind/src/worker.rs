@@ -8,7 +8,9 @@ use tokio::task::JoinSet;
 
 use crate::pipeline::Pipeline;
 use crate::progress::Progress;
-use crate::store::{Job, JobState, Store};
+use crate::store::{CACHE_TTL_SECONDS, Job, JobState, Store};
+
+use porkbun_core::{BaseName, DomainName, now_epoch};
 
 /// The job consumer.
 #[derive(Clone)]
@@ -123,25 +125,73 @@ impl Worker {
             "running a lookup"
         );
         let started = std::time::Instant::now();
-        let result = self
-            .pipeline
-            .run(
-                &job.base,
-                &job.tlds,
-                job.priority,
-                |names| self.progress.set_running(&job.id, names),
-                |row| {
-                    if let Err(error) = self.store.save_result(&job.id, row) {
-                        tracing::error!(
-                            job = %job.id,
-                            domain = %row.domain,
-                            error = %error,
-                            "could not persist a result"
-                        );
+        let now = now_epoch();
+        let mut tlds = job.tlds.clone();
+
+        // A name stored for any earlier job is reused until the cache expires.
+        // The cache is keyed by the full name, so adding a suffix to a search
+        // checks only the suffixes that are new or stale.
+        if let Some(domains) = domain_names(&job.base, &job.tlds) {
+            let names: Vec<String> = domains.iter().map(|(name, _)| name.clone()).collect();
+            match self.store.cached_results(&names, now - CACHE_TTL_SECONDS) {
+                Ok(cached) if !cached.is_empty() => {
+                    let mut pending = Vec::with_capacity(domains.len());
+                    for (name, tld) in domains {
+                        if let Some(mut row) = cached.get(&name).cloned() {
+                            row.reason = Some(cached_details(row.checked_at, now));
+                            if let Err(error) = self.store.save_result(&job.id, &row) {
+                                tracing::error!(
+                                    job = %job.id,
+                                    domain = %row.domain,
+                                    error = %error,
+                                    "could not persist a cached result"
+                                );
+                            }
+                        } else {
+                            pending.push(tld);
+                        }
                     }
-                },
-            )
-            .await;
+                    tracing::info!(
+                        job = %job.id,
+                        reused = job.tlds.len() - pending.len(),
+                        pending = pending.len(),
+                        "reused cached domain results"
+                    );
+                    tlds = pending;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        job = %job.id,
+                        error = %error,
+                        "could not read the result cache; checking every suffix"
+                    );
+                }
+            }
+        }
+
+        let result = if tlds.is_empty() {
+            Ok(())
+        } else {
+            self.pipeline
+                .run(
+                    &job.base,
+                    &tlds,
+                    job.priority,
+                    |names| self.progress.set_running(&job.id, names),
+                    |row| {
+                        if let Err(error) = self.store.save_result(&job.id, row) {
+                            tracing::error!(
+                                job = %job.id,
+                                domain = %row.domain,
+                                error = %error,
+                                "could not persist a result"
+                            );
+                        }
+                    },
+                )
+                .await
+        };
         self.progress.clear(&job.id);
 
         match result {
@@ -169,5 +219,66 @@ impl Worker {
                 }
             }
         }
+    }
+}
+
+/// The full names a job would check, or `None` when a suffix is malformed.
+///
+/// A malformed suffix is left to the pipeline so the job fails with its
+/// existing error instead of silently looking like a cache miss.
+fn domain_names(base: &str, tlds: &[String]) -> Option<Vec<(String, String)>> {
+    let base = BaseName::parse(base).ok()?;
+    let mut domains = Vec::with_capacity(tlds.len());
+    for tld in tlds {
+        let domain = DomainName::new(base.clone(), tld).ok()?;
+        domains.push((domain.to_string(), tld.clone()));
+    }
+    Some(domains)
+}
+
+/// The Details text for a cache hit, measured from the original check.
+fn cached_details(checked_at: i64, now: i64) -> String {
+    let elapsed = now.saturating_sub(checked_at).max(0);
+    let hours = elapsed / 3_600;
+    let minutes = (elapsed % 3_600) / 60;
+    let hour_s = if hours == 1 { "" } else { "s" };
+    let minute_s = if minutes == 1 { "" } else { "s" };
+    format!("Cached from {hours} hour{hour_s}, {minutes} minute{minute_s} ago")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn cached_details_count_hours_and_minutes() {
+        assert_eq!(
+            cached_details(1_000, 1_000 + 5_400),
+            "Cached from 1 hour, 30 minutes ago"
+        );
+        assert_eq!(
+            cached_details(1_000, 1_000 + 61),
+            "Cached from 0 hours, 1 minute ago"
+        );
+        assert_eq!(
+            cached_details(1_000, 500),
+            "Cached from 0 hours, 0 minutes ago"
+        );
+    }
+
+    #[test]
+    fn domain_names_keep_multi_label_suffixes() {
+        let names =
+            domain_names("coffee", &["com".to_owned(), "co.uk".to_owned()]).expect("valid names");
+        assert_eq!(
+            names,
+            [
+                ("coffee.com".to_owned(), "com".to_owned()),
+                ("coffee.co.uk".to_owned(), "co.uk".to_owned()),
+            ]
+        );
+        assert!(domain_names("coffee.com", &["com".to_owned()]).is_none());
     }
 }
