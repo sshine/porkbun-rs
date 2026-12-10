@@ -96,6 +96,8 @@ spec:
             - --dns-resolver={{ .Values.daemon.dnsResolvers }}
             - --ns-authoritative={{ .Values.daemon.nsAuthoritative }}
             - --ns-concurrency={{ .Values.daemon.nsConcurrency }}
+            - --ns-rate-limit={{ .Values.daemon.nsRateLimit }}
+            - --ns-rate-window={{ .Values.daemon.nsRateWindow }}
             - --bulk-limit={{ .Values.daemon.bulkLimit }}
             - --bulk-window={{ .Values.daemon.bulkWindow }}
             - --single-limit={{ .Values.daemon.singleLimit }}

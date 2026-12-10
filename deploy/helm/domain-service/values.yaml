@@ -39,6 +39,8 @@ daemon:
   dnsResolvers: "1.1.1.1,8.8.8.8"
   nsAuthoritative: true
   nsConcurrency: 8
+  nsRateLimit: 30
+  nsRateWindow: 1
   bulkLimit: 200
   bulkWindow: 60
   singleLimit: 10
