@@ -33,6 +33,9 @@ test("a first visit selects com, net and org and offers the cookie notice", asyn
   await expect(selection).toContainText(".com");
   await expect(selection).toContainText(".net");
   await expect(selection).toContainText(".org");
+  await expect(selection.locator(".pill-prices").first()).toContainText(
+    /^\$\d+\.\d{2}( \/ \$\d+\.\d{2})?$/,
+  );
   await expect(
     page.getByRole("region", { name: "Cookie notice" }),
   ).toBeVisible();
@@ -92,9 +95,9 @@ test("the filter narrows the pool and All adds what it shows", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Add gTLDs" }).click();
+  await page.getByRole("button", { name: "gTLDs", exact: true }).click();
 
-  const filter = page.getByRole("region", { name: "Add gTLDs" });
+  const filter = page.getByRole("region", { name: "gTLDs" });
   await expect(filter).toBeVisible();
   await expect(filter.getByLabel(/1st year/)).toBeVisible();
   await expect(filter.getByLabel(/Renewal/)).toBeVisible();
@@ -123,6 +126,41 @@ test("the filter narrows the pool and All adds what it shows", async ({
   await filter.getByRole("button", { name: "All", exact: true }).click();
   const selection = page.getByRole("group", { name: "Selected suffixes" });
   await expect(selection.locator(".pill")).toHaveCount(before);
+});
+
+test("a selected chip toggles off with a second click", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "gTLDs", exact: true }).click();
+
+  const filter = page.getByRole("region", { name: "gTLDs" });
+  const chip = filter.getByRole("button", { name: ".app", exact: true });
+  const selection = page.getByRole("group", { name: "Selected suffixes" });
+
+  await chip.click();
+  await expect(selection).toContainText(".app");
+
+  await chip.click();
+  await expect(selection).not.toContainText(".app");
+});
+
+test("slider positions survive a consented reload", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "gTLDs", exact: true }).click();
+  await page.getByRole("button", { name: "Allow cookies" }).click();
+
+  const first = page.getByLabel(/1st year/);
+  await first.evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = "503";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(first).not.toHaveValue("1000");
+  const stored = await first.inputValue();
+
+  await page.reload();
+  await page.getByRole("button", { name: "gTLDs", exact: true }).click();
+  await expect(page.getByLabel(/1st year/)).toHaveValue(stored);
+  await expect(page.locator(".histogram-bar-gold").first()).toBeAttached();
 });
 
 test("a pill can be removed and the selection survives a consented reload", async ({

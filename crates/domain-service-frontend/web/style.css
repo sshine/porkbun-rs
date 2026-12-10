@@ -15,6 +15,7 @@
   --taken-text: #8a2f20;
   --unknown-bg: #fbf0d9;
   --unknown-text: #745208;
+  --gold: #a9791c;
   --invalid-bg: #eee9f7;
   --invalid-text: #4f3d7a;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 8px 24px rgb(0 0 0 / 0.05);
@@ -38,6 +39,7 @@
     --taken-text: #ffb4a4;
     --unknown-bg: #3a2e14;
     --unknown-text: #f5d58a;
+    --gold: #e8c15c;
     --invalid-bg: #2b2340;
     --invalid-text: #cbbcf5;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.3);
@@ -113,13 +115,6 @@ h1 {
 h2 {
   margin: 0;
   font-size: 1.25rem;
-}
-
-.intro {
-  margin: 0;
-  color: var(--muted);
-  font-size: 1.05rem;
-  text-wrap: pretty;
 }
 
 .lookup {
@@ -354,19 +349,6 @@ tbody tr:hover {
   font-size: 0.88rem;
 }
 
-.footer {
-  margin-top: 2.5rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.footer p {
-  margin: 0;
-  max-width: 52rem;
-}
-
 @media (max-width: 38rem) {
   .page {
     width: min(100% - 1.5rem, 72rem);
@@ -454,7 +436,8 @@ tbody tr:hover {
 .selection {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
+  column-gap: 0.45rem;
+  row-gap: 1.3rem;
   margin-top: 0.85rem;
 }
 
@@ -463,16 +446,27 @@ tbody tr:hover {
 }
 
 .pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: space-between;
   gap: 0.15rem;
+  width: auto;
+  min-width: 8rem;
   padding: 0.18rem 0.2rem 0.18rem 0.65rem;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface-muted);
+  color: var(--text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.86rem;
   font-weight: 600;
+  overflow: visible;
+}
+
+.pill:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--taken-text) 45%, var(--line));
+  background: var(--surface-muted);
 }
 
 .pill-x {
@@ -480,15 +474,29 @@ tbody tr:hover {
   place-items: center;
   width: 1.35rem;
   height: 1.35rem;
-  padding: 0;
   border-radius: 999px;
-  background: transparent;
   color: var(--muted);
 }
 
-.pill-x:hover:not(:disabled) {
+.pill:hover .pill-x {
   background: var(--taken-bg);
   color: var(--taken-text);
+}
+
+.pill-prices {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  width: max-content;
+  color: var(--gold);
+  font-size: 0.6rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .filter {
@@ -534,6 +542,10 @@ tbody tr:hover {
   background: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
+.histogram-bar-gold {
+  background: var(--gold);
+}
+
 input[type="range"] {
   width: 100%;
   margin: 0.55rem 0 0;
@@ -571,15 +583,18 @@ input[type="range"] {
 .pool {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  column-gap: 0.9rem;
+  row-gap: 1.5rem;
   max-height: 17rem;
   overflow-y: auto;
-  padding: 0.15rem;
+  padding: 0.15rem 0.15rem 1rem;
 }
 
 .chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.35rem;
   padding: 0.38rem 0.7rem;
   border: 1px solid var(--line);
@@ -589,6 +604,27 @@ input[type="range"] {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.84rem;
   font-weight: 600;
+  overflow: visible;
+}
+
+.chip:not(.chip-all) {
+  min-width: 6rem;
+}
+
+.chip-prices {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  width: max-content;
+  color: var(--gold);
+  font-size: 0.56rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .chip:hover:not(:disabled) {
@@ -659,11 +695,6 @@ input[type="range"] {
 .consent p {
   margin: 0;
   font-size: 0.9rem;
-}
-
-.credit {
-  margin: 0.5rem 0 0;
-  opacity: 0.8;
 }
 
 @media (max-width: 38rem) {
