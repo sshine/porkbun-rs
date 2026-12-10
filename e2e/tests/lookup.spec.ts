@@ -182,7 +182,7 @@ test("a search can be shared and the link reproduces it", async ({ page }) => {
   await expect(dialog).toBeVisible();
   const linkInput = dialog.getByLabel("Link");
   await expect(linkInput).toHaveValue(
-    /\?search=coffee&stored_query=share-\d+$/,
+    /\?search=coffee&stored_query=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
   const link = await linkInput.inputValue();
 

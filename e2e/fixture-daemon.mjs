@@ -5,12 +5,12 @@
 // database: the suite is about the page, not the pipeline.
 
 import http from "node:http";
+import { randomUUID } from "node:crypto";
 
 const PORT = 18080;
 const jobs = new Map();
 const shares = new Map();
 let nextId = 1;
-let nextShareId = 1;
 
 const results = [
   {
@@ -150,7 +150,7 @@ const server = http.createServer(async (request, response) => {
       return send(response, 400, { error: "no TLDs were selected" });
     }
     const shared = {
-      id: `share-${nextShareId++}`,
+      id: randomUUID(),
       base: body.base,
       tlds: body.tlds,
       first_pos: Number(body.first_pos) || 0,

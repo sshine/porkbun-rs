@@ -768,6 +768,7 @@ mod tests {
             .shared_query(&shared.id)
             .expect("read")
             .expect("a share");
+        assert!(uuid::Uuid::parse_str(&shared.id).is_ok());
         assert_eq!(found.base, "coffee");
         assert_eq!(found.tlds, ["com", "dev"]);
         assert_eq!(found.first_pos, 640);
