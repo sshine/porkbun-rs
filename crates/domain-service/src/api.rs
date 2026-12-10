@@ -31,6 +31,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tlds", get(tlds))
         .route("/api/lookup", post(create_lookup))
         .route("/api/lookup/{id}", get(get_lookup))
+        .route("/api/share", post(create_share))
+        .route("/api/share/{id}", get(get_share))
         .route("/api/version", get(version))
         .layer(middleware::from_fn(no_store))
         .with_state(state)
@@ -90,9 +92,19 @@ async fn create_lookup(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let base =
         BaseName::parse(&request.base).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let tlds = selected_tlds(&state.pool, &request.tlds)?;
+    let job = state
+        .daemon
+        .create_job(base.as_str(), &tlds)
+        .await
+        .map_err(ApiError::upstream)?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+fn selected_tlds(pool: &TldPool, requested: &[String]) -> Result<Vec<String>, ApiError> {
     let mut tlds = Vec::new();
-    for tld in &request.tlds {
-        if !state.pool.contains(tld) {
+    for tld in requested {
+        if !pool.contains(tld) {
             return Err(ApiError::bad_request(format!(
                 "{tld} is not in the TLD pool"
             )));
@@ -105,12 +117,50 @@ async fn create_lookup(
     if tlds.is_empty() {
         return Err(ApiError::bad_request("no TLDs were selected"));
     }
-    let job = state
+    Ok(tlds)
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateShare {
+    base: String,
+    tlds: Vec<String>,
+    first_pos: u16,
+    renew_pos: u16,
+}
+
+const MAX_SLIDER_POSITION: u16 = 1_000;
+
+async fn create_share(
+    State(state): State<AppState>,
+    Json(request): Json<CreateShare>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let base =
+        BaseName::parse(&request.base).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let tlds = selected_tlds(&state.pool, &request.tlds)?;
+    if request.first_pos > MAX_SLIDER_POSITION || request.renew_pos > MAX_SLIDER_POSITION {
+        return Err(ApiError::bad_request("a slider position is out of range"));
+    }
+    let share = state
         .daemon
-        .create_job(base.as_str(), &tlds)
+        .create_share(base.as_str(), &tlds, request.first_pos, request.renew_pos)
         .await
         .map_err(ApiError::upstream)?;
-    Ok((StatusCode::CREATED, Json(job)))
+    Ok((StatusCode::CREATED, Json(share)))
+}
+
+async fn get_share(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    match state
+        .daemon
+        .get_share(&id)
+        .await
+        .map_err(ApiError::upstream)?
+    {
+        Some(share) => Ok(Json(share)),
+        None => Err(ApiError::not_found(format!("no shared query {id}"))),
+    }
 }
 
 async fn get_lookup(
@@ -233,6 +283,98 @@ mod tests {
         let body = read_json(response).await;
         assert_eq!(body["id"], "job-1");
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_share_is_forwarded_to_the_daemon() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/shares"))
+            .and(body_json(json!({
+                "base": "coffee",
+                "tlds": ["com", "dev"],
+                "first_pos": 640,
+                "renew_pos": 1000,
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": "share-1",
+                "base": "coffee",
+                "tlds": ["com", "dev"],
+                "first_pos": 640,
+                "renew_pos": 1000,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let app = router(state(&server));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/share")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"base":"coffee","tlds":["com","dev"],"first_pos":640,"renew_pos":1000}"#,
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = read_json(response).await;
+        assert_eq!(body["id"], "share-1");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_share_is_read_back_from_the_daemon() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/shares/share-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "share-1",
+                "base": "coffee",
+                "tlds": ["com"],
+                "first_pos": 500,
+                "renew_pos": 1000,
+            })))
+            .mount(&server)
+            .await;
+
+        let app = router(state(&server));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/share/share-1")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = read_json(response).await;
+        assert_eq!(body["first_pos"], 500);
+    }
+
+    #[tokio::test]
+    async fn an_out_of_range_slider_is_rejected() {
+        let server = MockServer::start().await;
+        let app = router(state(&server));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/share")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"base":"coffee","tlds":["com"],"first_pos":1001,"renew_pos":0}"#,
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

@@ -102,6 +102,36 @@ pub struct NewJob {
     pub priority: Priority,
 }
 
+/// A saved search that a share link can reproduce.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedQuery {
+    /// Opaque UUID used in the link.
+    pub id: String,
+    /// The base label.
+    pub base: String,
+    /// The selected suffixes.
+    pub tlds: Vec<String>,
+    /// The first-year slider position, 0–1000.
+    pub first_pos: u16,
+    /// The renewal slider position, 0–1000.
+    pub renew_pos: u16,
+    /// Unix seconds.
+    pub created_at: i64,
+}
+
+/// The search to save behind a share link.
+#[derive(Debug, Clone)]
+pub struct NewSharedQuery {
+    /// The base label.
+    pub base: String,
+    /// The selected suffixes.
+    pub tlds: Vec<String>,
+    /// The first-year slider position, 0–1000.
+    pub first_pos: u16,
+    /// The renewal slider position, 0–1000.
+    pub renew_pos: u16,
+}
+
 /// Counts by state, for `/metrics`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct JobCounts {
@@ -189,6 +219,14 @@ impl Store {
                 reason              TEXT,
                 PRIMARY KEY (job_id, domain)
             );
+            CREATE TABLE IF NOT EXISTS shared_queries (
+                id          TEXT PRIMARY KEY,
+                base        TEXT NOT NULL,
+                tlds        TEXT NOT NULL,
+                first_pos   INTEGER NOT NULL,
+                renew_pos   INTEGER NOT NULL,
+                created_at  INTEGER NOT NULL
+            );
             ",
         )
         .map_err(StoreError::Sqlite)?;
@@ -239,6 +277,60 @@ impl Store {
             )
             .map_err(StoreError::Sqlite)?;
         Ok(job)
+    }
+
+    /// Saves the parameters a share link should reproduce.
+    pub fn save_shared_query(&self, new: NewSharedQuery) -> Result<SharedQuery, StoreError> {
+        let shared = SharedQuery {
+            id: uuid::Uuid::new_v4().to_string(),
+            base: new.base,
+            tlds: new.tlds,
+            first_pos: new.first_pos,
+            renew_pos: new.renew_pos,
+            created_at: now_epoch(),
+        };
+        let tlds = serde_json::to_string(&shared.tlds).map_err(StoreError::Json)?;
+        self.conn()
+            .execute(
+                "INSERT INTO shared_queries
+                 (id, base, tlds, first_pos, renew_pos, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    shared.id,
+                    shared.base,
+                    tlds,
+                    i64::from(shared.first_pos),
+                    i64::from(shared.renew_pos),
+                    shared.created_at,
+                ],
+            )
+            .map_err(StoreError::Sqlite)?;
+        Ok(shared)
+    }
+
+    /// A saved search, or `None`.
+    pub fn shared_query(&self, id: &str) -> Result<Option<SharedQuery>, StoreError> {
+        self.conn()
+            .query_row(
+                "SELECT id, base, tlds, first_pos, renew_pos, created_at
+                 FROM shared_queries WHERE id = ?1",
+                params![id],
+                |row| {
+                    let tlds: String = row.get(2)?;
+                    let first: i64 = row.get(3)?;
+                    let renew: i64 = row.get(4)?;
+                    Ok(SharedQuery {
+                        id: row.get(0)?,
+                        base: row.get(1)?,
+                        tlds: serde_json::from_str(&tlds).unwrap_or_default(),
+                        first_pos: u16::try_from(first).unwrap_or(0),
+                        renew_pos: u16::try_from(renew).unwrap_or(0),
+                        created_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StoreError::Sqlite)
     }
 
     /// Claims the highest-priority queued job, moving it to `running`.
@@ -659,6 +751,28 @@ mod tests {
         assert_eq!(store.requeue_running().expect("requeue"), 1);
         let claimed = store.claim_next().expect("claim").expect("a job");
         assert_eq!(claimed.state, JobState::Running);
+    }
+
+    #[test]
+    fn a_shared_query_round_trips() {
+        let store = Store::in_memory().expect("store");
+        let shared = store
+            .save_shared_query(NewSharedQuery {
+                base: "coffee".to_owned(),
+                tlds: vec!["com".to_owned(), "dev".to_owned()],
+                first_pos: 640,
+                renew_pos: 1_000,
+            })
+            .expect("save");
+        let found = store
+            .shared_query(&shared.id)
+            .expect("read")
+            .expect("a share");
+        assert_eq!(found.base, "coffee");
+        assert_eq!(found.tlds, ["com", "dev"]);
+        assert_eq!(found.first_pos, 640);
+        assert_eq!(found.renew_pos, 1_000);
+        assert!(store.shared_query("missing").expect("read").is_none());
     }
 
     #[test]

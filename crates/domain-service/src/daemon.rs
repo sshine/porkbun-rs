@@ -88,6 +88,51 @@ impl DaemonClient {
         self.json(response).await.map(Some)
     }
 
+    /// Saves the parameters behind a share link.
+    pub async fn create_share(
+        &self,
+        base: &str,
+        tlds: &[String],
+        first_pos: u16,
+        renew_pos: u16,
+    ) -> Result<Value, DaemonError> {
+        let response = self
+            .http
+            .post(
+                self.base
+                    .join("v1/shares")
+                    .map_err(|error| DaemonError::Url(error.to_string()))?,
+            )
+            .json(&serde_json::json!({
+                "base": base,
+                "tlds": tlds,
+                "first_pos": first_pos,
+                "renew_pos": renew_pos,
+            }))
+            .send()
+            .await
+            .map_err(DaemonError::Unreachable)?;
+        self.json(response).await
+    }
+
+    /// Reads a saved share. `None` is a 404.
+    pub async fn get_share(&self, id: &str) -> Result<Option<Value>, DaemonError> {
+        let response = self
+            .http
+            .get(
+                self.base
+                    .join(&format!("v1/shares/{id}"))
+                    .map_err(|error| DaemonError::Url(error.to_string()))?,
+            )
+            .send()
+            .await
+            .map_err(DaemonError::Unreachable)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        self.json(response).await.map(Some)
+    }
+
     /// Proxies the daemon's Prometheus metrics.
     pub async fn metrics(&self) -> Result<String, DaemonError> {
         let response = self

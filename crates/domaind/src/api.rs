@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 
 use crate::error::ApiError;
 use crate::progress::Progress;
-use crate::store::{Job, JobView, NewJob, Store};
+use crate::store::{Job, JobView, NewJob, NewSharedQuery, SharedQuery, Store};
 
 /// Everything the handlers share.
 #[derive(Clone)]
@@ -45,6 +45,8 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/v1/jobs", post(create_job).get(list_jobs))
         .route("/v1/jobs/{id}", get(get_job))
+        .route("/v1/shares", post(create_share))
+        .route("/v1/shares/{id}", get(get_share))
         .route("/v1/queue", get(get_queue))
         .route("/v1/gtlds", get(get_gtlds))
         .route("/metrics", get(metrics))
@@ -85,21 +87,7 @@ async fn create_job(
         BaseName::parse(&request.base).map_err(|error| ApiError::bad_request(error.to_string()))?;
     let tlds: Vec<String> = match request.tlds {
         None => state.gtlds.iter().map(str::to_owned).collect(),
-        Some(requested) => {
-            let mut seen = std::collections::BTreeSet::new();
-            for tld in &requested {
-                if !state.gtlds.contains(tld) {
-                    return Err(ApiError::bad_request(format!(
-                        "{tld} is not an approved TLD"
-                    )));
-                }
-                seen.insert(tld.trim().trim_start_matches('.').to_ascii_lowercase());
-            }
-            if seen.is_empty() {
-                return Err(ApiError::bad_request("no TLDs were selected"));
-            }
-            seen.into_iter().collect()
-        }
+        Some(requested) => approved_tlds(&state.gtlds, &requested)?,
     };
     if tlds.is_empty() {
         return Err(ApiError::internal("the gTLD list is empty"));
@@ -114,6 +102,59 @@ async fn create_job(
         .map_err(ApiError::internal)?;
     state.notify.notify_one();
     Ok((StatusCode::CREATED, Json(job)))
+}
+
+fn approved_tlds(gtlds: &GtldList, requested: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for tld in requested {
+        if !gtlds.contains(tld) {
+            return Err(ApiError::bad_request(format!(
+                "{tld} is not an approved TLD"
+            )));
+        }
+        seen.insert(tld.trim().trim_start_matches('.').to_ascii_lowercase());
+    }
+    if seen.is_empty() {
+        return Err(ApiError::bad_request("no TLDs were selected"));
+    }
+    Ok(seen.into_iter().collect())
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateShare {
+    base: String,
+    tlds: Vec<String>,
+    first_pos: u16,
+    renew_pos: u16,
+}
+
+async fn create_share(
+    State(state): State<AppState>,
+    Json(request): Json<CreateShare>,
+) -> Result<(StatusCode, Json<SharedQuery>), ApiError> {
+    let base =
+        BaseName::parse(&request.base).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let tlds = approved_tlds(&state.gtlds, &request.tlds)?;
+    let shared = state
+        .store
+        .save_shared_query(NewSharedQuery {
+            base: base.as_str().to_owned(),
+            tlds,
+            first_pos: request.first_pos,
+            renew_pos: request.renew_pos,
+        })
+        .map_err(ApiError::internal)?;
+    Ok((StatusCode::CREATED, Json(shared)))
+}
+
+async fn get_share(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SharedQuery>, ApiError> {
+    match state.store.shared_query(&id).map_err(ApiError::internal)? {
+        Some(shared) => Ok(Json(shared)),
+        None => Err(ApiError::not_found(format!("no shared query {id}"))),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -383,6 +424,54 @@ mod tests {
             .expect("request");
         let response = app.oneshot(request).await.expect("response");
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_share_is_created_and_read_back() {
+        let app = router(state());
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/shares")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"base":"coffee","tlds":["com",".DEV"],"first_pos":640,"renew_pos":1000}"#,
+            ))
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = body_json(response).await;
+        let id = created["id"].as_str().expect("id");
+        assert_eq!(created["tlds"], serde_json::json!(["com", "dev"]));
+        assert_eq!(created["first_pos"], 640);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/shares/{id}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let share = body_json(response).await;
+        assert_eq!(share["base"], "coffee");
+        assert_eq!(share["renew_pos"], 1000);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_share_is_404() {
+        let app = router(state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/shares/nope")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
