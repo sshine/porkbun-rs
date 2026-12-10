@@ -63,6 +63,14 @@ pub struct Args {
     #[arg(long, env = "DOMAIND_NS_CONCURRENCY", default_value_t = 8)]
     pub ns_concurrency: usize,
 
+    /// NS lookups permitted per window, counted in names.
+    #[arg(long, env = "DOMAIND_NS_RATE_LIMIT", default_value_t = 30)]
+    pub ns_rate_limit: u32,
+
+    /// NS rate-limit window, in seconds.
+    #[arg(long, env = "DOMAIND_NS_RATE_WINDOW", default_value_t = 1)]
+    pub ns_rate_window: u64,
+
     /// Bulk availability budget, in domains.
     #[arg(long, env = "PORKBUN_BULK_LIMIT", default_value_t = 200)]
     pub bulk_limit: u32,

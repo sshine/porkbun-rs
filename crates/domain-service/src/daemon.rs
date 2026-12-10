@@ -133,6 +133,21 @@ impl DaemonClient {
         self.json(response).await.map(Some)
     }
 
+    /// The daemon's queue, rate-limit and NS counters.
+    pub async fn get_queue(&self) -> Result<Value, DaemonError> {
+        let response = self
+            .http
+            .get(
+                self.base
+                    .join("v1/queue")
+                    .map_err(|error| DaemonError::Url(error.to_string()))?,
+            )
+            .send()
+            .await
+            .map_err(DaemonError::Unreachable)?;
+        self.json(response).await
+    }
+
     /// Proxies the daemon's Prometheus metrics.
     pub async fn metrics(&self) -> Result<String, DaemonError> {
         let response = self

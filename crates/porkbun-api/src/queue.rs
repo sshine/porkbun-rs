@@ -96,6 +96,9 @@ pub struct QueueSnapshot {
     pub failed: u64,
     /// Batches sent.
     pub batches: u64,
+    /// Every configured rate bucket's current fill.
+    #[serde(default)]
+    pub limits: Vec<crate::ratelimit::BucketUsage>,
     /// The last rate-limit observation.
     pub last_limit: Option<ObservedLimit>,
 }
@@ -126,6 +129,7 @@ impl QueueMetrics {
             completed: self.completed.load(Ordering::Relaxed),
             failed: self.failed.load(Ordering::Relaxed),
             batches: self.batches.load(Ordering::Relaxed),
+            limits: Vec::new(),
             last_limit,
         }
     }

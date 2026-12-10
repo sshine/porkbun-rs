@@ -62,6 +62,13 @@ domains either way. The defaults are configurable (`--bulk-limit`,
 `--bulk-window`, `--single-limit`, `--single-window`), and the limiter updates
 itself from the server's answer.
 
+NS resolution has its own bucket, because it never reaches Porkbun. The default
+is deliberately more aggressive than the API budget but still polite: **30
+names per second** (`--ns-rate-limit`, `--ns-rate-window`), with eight
+concurrent DNS checks. A 469-suffix search spends most of its time doing NS
+work, so this keeps that stage to seconds without turning the public resolvers
+into a personal scanning service.
+
 Sources:
 
 - [Porkbun API documentation][api]

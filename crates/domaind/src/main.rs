@@ -98,6 +98,11 @@ fn rate_limits(args: &Args) -> Result<RateLimitConfig, StartupError> {
         )?),
         // The sustained policy is off until Porkbun reports it.
         sustained: None,
+        ns: Some(rate(
+            args.ns_rate_limit,
+            args.ns_rate_window,
+            LimitUnit::Requests,
+        )?),
         max_wait: Duration::from_secs(args.rate_limit_max_wait),
     })
 }
@@ -147,7 +152,8 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
         retries: 2,
         ..NsConfig::default()
     };
-    let prefilter = Arc::new(HickoryPrefilter::new(&ns_config).map_err(StartupError::Api)?);
+    let prefilter =
+        Arc::new(HickoryPrefilter::new(&ns_config, client.limiter()).map_err(StartupError::Api)?);
     let checker: Arc<dyn DomainChecker> = client.clone();
     let prices: Arc<dyn PriceProvider> = client.clone();
     let pipeline = Arc::new(Pipeline::new(
@@ -156,6 +162,7 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
         prices,
         args.ns_concurrency,
     ));
+    let ns_metrics = pipeline.ns_metrics();
 
     let notify = Arc::new(Notify::new());
     let progress = Arc::new(Progress::default());
@@ -175,6 +182,7 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
         notify,
         client: Arc::clone(&client),
         progress,
+        ns_metrics,
         started_at: porkbun_core::now_epoch(),
     };
 

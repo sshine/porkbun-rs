@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::error::ApiError;
+use crate::pipeline::{NsMetrics, NsSnapshot};
 use crate::progress::Progress;
 use crate::store::{Job, JobView, NewJob, NewSharedQuery, SharedQuery, Store};
 
@@ -36,6 +37,8 @@ pub struct AppState {
     pub client: Arc<Client>,
     /// Names currently on the wire, per job.
     pub progress: Arc<Progress>,
+    /// The NS pre-filter counters.
+    pub ns_metrics: Arc<NsMetrics>,
     /// Unix seconds at startup.
     pub started_at: i64,
 }
@@ -197,8 +200,18 @@ async fn get_job(
     }
 }
 
-async fn get_queue(State(state): State<AppState>) -> Json<porkbun_api::QueueSnapshot> {
-    Json(state.client.metrics().await)
+#[derive(Serialize)]
+struct QueueStatus {
+    #[serde(flatten)]
+    queue: porkbun_api::QueueSnapshot,
+    ns: NsSnapshot,
+}
+
+async fn get_queue(State(state): State<AppState>) -> Json<QueueStatus> {
+    Json(QueueStatus {
+        queue: state.client.metrics().await,
+        ns: state.ns_metrics.snapshot(),
+    })
 }
 
 #[derive(Serialize)]
@@ -319,7 +332,7 @@ mod tests {
 
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
-    use porkbun_api::{Client, RateLimitConfig};
+    use porkbun_api::{Client, LimitUnit, Rate, RateLimitConfig};
     use tower::ServiceExt;
 
     use super::*;
@@ -329,7 +342,12 @@ mod tests {
         let gtlds = Arc::new(GtldList::new(["com".to_owned(), "dev".to_owned()]).expect("gtlds"));
         let client = Arc::new(
             Client::builder()
-                .rate_limits(RateLimitConfig::unlimited())
+                .rate_limits(
+                    RateLimitConfig::default().with_ns(Some(
+                        Rate::new(30, std::time::Duration::from_secs(1), LimitUnit::Requests)
+                            .expect("ns rate"),
+                    )),
+                )
                 .build()
                 .expect("client"),
         );
@@ -339,6 +357,7 @@ mod tests {
             notify: Arc::new(Notify::new()),
             client,
             progress: Arc::new(Progress::default()),
+            ns_metrics: Arc::new(NsMetrics::default()),
             started_at: now_epoch(),
         }
     }
@@ -487,6 +506,32 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_queue_status_carries_limits_and_ns_progress() {
+        let app = router(state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/queue")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["queued"], 0);
+        assert!(body["limits"].as_array().expect("limits").len() >= 2);
+        assert_eq!(body["ns"]["queued"], 0);
+        assert!(
+            body["limits"]
+                .as_array()
+                .expect("limits")
+                .iter()
+                .any(|usage| usage["bucket"] == "ns")
+        );
     }
 
     #[tokio::test]

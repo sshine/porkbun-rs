@@ -33,6 +33,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/lookup/{id}", get(get_lookup))
         .route("/api/share", post(create_share))
         .route("/api/share/{id}", get(get_share))
+        .route("/api/limits", get(get_limits))
         .route("/api/version", get(version))
         .layer(middleware::from_fn(no_store))
         .with_state(state)
@@ -161,6 +162,15 @@ async fn get_share(
         Some(share) => Ok(Json(share)),
         None => Err(ApiError::not_found(format!("no shared query {id}"))),
     }
+}
+
+async fn get_limits(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    state
+        .daemon
+        .get_queue()
+        .await
+        .map(Json)
+        .map_err(ApiError::upstream)
 }
 
 async fn get_lookup(
@@ -355,6 +365,36 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = read_json(response).await;
         assert_eq!(body["first_pos"], 500);
+    }
+
+    #[tokio::test]
+    async fn the_queue_status_is_proxied() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/queue"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "queued": 3,
+                "in_flight": 1,
+                "limits": [{"bucket": "bulk", "used": 30, "limit": 200}],
+                "ns": {"queued": 4, "in_flight": 2},
+            })))
+            .mount(&server)
+            .await;
+
+        let app = router(state(&server));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/limits")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = read_json(response).await;
+        assert_eq!(body["queued"], 3);
+        assert_eq!(body["ns"]["queued"], 4);
     }
 
     #[tokio::test]

@@ -629,9 +629,16 @@ impl Client {
         self.core.ip().await
     }
 
-    /// A point-in-time queue snapshot.
+    /// A point-in-time queue snapshot, including every rate bucket's fill.
     pub async fn metrics(&self) -> QueueSnapshot {
-        self.queue.snapshot().await
+        let mut snapshot = self.queue.snapshot().await;
+        snapshot.limits = self.core.limiter.usage();
+        snapshot
+    }
+
+    /// The limiter shared by Porkbun checks and the daemon's NS pre-filter.
+    pub fn limiter(&self) -> Arc<Limiter> {
+        Arc::clone(&self.core.limiter)
     }
 
     /// Drains the queue and stops its actor. Further checks fail with

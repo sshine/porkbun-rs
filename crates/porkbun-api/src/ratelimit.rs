@@ -117,6 +117,8 @@ pub enum Bucket {
     Single,
     /// The sustained-scanning policy, 50 names per 5 min.
     Sustained,
+    /// DNS delegation checks before a Porkbun lookup.
+    Ns,
 }
 
 impl Bucket {
@@ -126,6 +128,7 @@ impl Bucket {
             Self::Bulk => "bulk",
             Self::Single => "single",
             Self::Sustained => "sustained",
+            Self::Ns => "ns",
         }
     }
 }
@@ -146,6 +149,9 @@ pub struct RateLimitConfig {
     /// Sustained-scanning budget. Off until configured or reported by the
     /// server.
     pub sustained: Option<Rate>,
+    /// DNS delegation checks. The daemon sets this; the Porkbun client does
+    /// not draw on it.
+    pub ns: Option<Rate>,
     /// Most the limiter will ever sleep for one acquisition.
     pub max_wait: Duration,
 }
@@ -158,6 +164,7 @@ impl Default for RateLimitConfig {
             bulk: Rate::per_minute(200, LimitUnit::Domains).ok(),
             single: Rate::new(10, Duration::from_secs(10), LimitUnit::Requests).ok(),
             sustained: None,
+            ns: None,
             max_wait: Duration::from_secs(120),
         }
     }
@@ -170,6 +177,7 @@ impl RateLimitConfig {
             bulk: None,
             single: None,
             sustained: None,
+            ns: None,
             max_wait: Duration::ZERO,
         }
     }
@@ -192,6 +200,12 @@ impl RateLimitConfig {
         self
     }
 
+    /// Replaces the DNS delegation rate.
+    pub fn with_ns(mut self, rate: Option<Rate>) -> Self {
+        self.ns = rate;
+        self
+    }
+
     /// Sets the longest single wait.
     pub fn with_max_wait(mut self, max_wait: Duration) -> Self {
         self.max_wait = max_wait;
@@ -203,6 +217,7 @@ impl RateLimitConfig {
             Bucket::Bulk => self.bulk,
             Bucket::Single => self.single,
             Bucket::Sustained => self.sustained,
+            Bucket::Ns => self.ns,
         }
     }
 }
@@ -234,6 +249,23 @@ struct Hit {
     cost: u32,
 }
 
+/// How full one limiter bucket is right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BucketUsage {
+    /// The budget.
+    pub bucket: Bucket,
+    /// Units currently inside the sliding window.
+    pub used: u32,
+    /// Units the window permits.
+    pub limit: u32,
+    /// What one unit means.
+    pub unit: LimitUnit,
+    /// Window length in seconds.
+    pub window_seconds: u64,
+    /// Seconds until the oldest hit frees its units.
+    pub reset_seconds: u64,
+}
+
 #[derive(Debug)]
 struct BucketState {
     rate: Rate,
@@ -250,8 +282,7 @@ impl BucketState {
         }
     }
 
-    /// Drops expired hits, then says how long until `cost` more units fit.
-    fn wait_for(&mut self, now: Instant, cost: u32) -> Option<Duration> {
+    fn prune(&mut self, now: Instant) {
         while self
             .hits
             .front()
@@ -259,6 +290,11 @@ impl BucketState {
         {
             self.hits.pop_front();
         }
+    }
+
+    /// Drops expired hits, then says how long until `cost` more units fit.
+    fn wait_for(&mut self, now: Instant, cost: u32) -> Option<Duration> {
+        self.prune(now);
 
         let used: u32 = self.hits.iter().map(|hit| hit.cost).sum();
         let mut wait = if used.saturating_add(cost) <= self.rate.limit {
@@ -309,7 +345,7 @@ impl Limiter {
     /// Builds a limiter from a configuration.
     pub fn new(config: RateLimitConfig) -> Arc<Self> {
         let mut state = HashMap::new();
-        for bucket in [Bucket::Bulk, Bucket::Single, Bucket::Sustained] {
+        for bucket in [Bucket::Bulk, Bucket::Single, Bucket::Sustained, Bucket::Ns] {
             if let Some(rate) = config.rate(bucket) {
                 state.insert(bucket, BucketState::new(rate));
             }
@@ -525,6 +561,38 @@ impl Limiter {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(observed);
     }
 
+    /// Every configured bucket's current fill.
+    pub fn usage(&self) -> Vec<BucketUsage> {
+        let now = Instant::now();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut usage = Vec::with_capacity(state.len());
+        for bucket in [Bucket::Bulk, Bucket::Single, Bucket::Sustained, Bucket::Ns] {
+            let Some(entry) = state.get_mut(&bucket) else {
+                continue;
+            };
+            entry.prune(now);
+            let used: u32 = entry.hits.iter().map(|hit| hit.cost).sum();
+            let reset = entry
+                .hits
+                .front()
+                .and_then(|hit| hit.at.checked_add(entry.rate.period))
+                .map(|at| at.saturating_duration_since(now))
+                .unwrap_or(Duration::ZERO);
+            usage.push(BucketUsage {
+                bucket,
+                used,
+                limit: entry.rate.limit,
+                unit: entry.rate.unit,
+                window_seconds: entry.rate.period.as_secs(),
+                reset_seconds: reset.as_secs(),
+            });
+        }
+        usage
+    }
+
     /// The last observed limit, if any.
     pub fn last_limit(&self) -> Option<ObservedLimit> {
         self.last
@@ -586,6 +654,36 @@ mod tests {
             .await
             .expect("third waits");
         assert_eq!(start.elapsed(), Duration::from_secs(60));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn usage_reports_every_bucket() {
+        let limiter = Limiter::new(
+            config(Some(rate(3, 60, LimitUnit::Domains)), None).with_ns(Some(rate(
+                30,
+                1,
+                LimitUnit::Requests,
+            ))),
+        );
+        limiter
+            .acquire(&[(Bucket::Bulk, 2), (Bucket::Ns, 1)])
+            .await
+            .expect("under both");
+
+        let usage = limiter.usage();
+        let bulk = usage
+            .iter()
+            .find(|usage| usage.bucket == Bucket::Bulk)
+            .expect("bulk");
+        assert_eq!((bulk.used, bulk.limit), (2, 3));
+        assert_eq!(bulk.window_seconds, 60);
+        assert_eq!(bulk.reset_seconds, 60);
+        let ns = usage
+            .iter()
+            .find(|usage| usage.bucket == Bucket::Ns)
+            .expect("ns");
+        assert_eq!((ns.used, ns.limit), (1, 30));
+        assert_eq!(ns.unit, LimitUnit::Requests);
     }
 
     #[tokio::test(start_paused = true)]

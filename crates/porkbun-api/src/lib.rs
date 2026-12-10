@@ -31,7 +31,9 @@ pub use client::{
 };
 pub use error::{Error, InvalidValue, Result};
 pub use queue::{Priority, QueueConfig, QueueSnapshot};
-pub use ratelimit::{Bucket, LimitUnit, Limiter, ObservedLimit, Rate, RateLimitConfig};
+pub use ratelimit::{
+    Bucket, BucketUsage, LimitUnit, Limiter, ObservedLimit, Rate, RateLimitConfig,
+};
 pub use types::PingResponse;
 
 /// Seconds since the Unix epoch.

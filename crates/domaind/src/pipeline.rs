@@ -8,16 +8,78 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use porkbun_api::{Client, Error as ApiError, Priority};
+use porkbun_api::{Bucket, Client, Error as ApiError, Limiter, Priority};
 use porkbun_core::ns::{Delegation, DelegationChecker, HickoryResolver, NsConfig};
 use porkbun_core::{
     BaseName, DomainError, DomainName, DomainResult, DomainStatus, PriceSource, PriceTable,
     now_epoch,
 };
+use serde::Serialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+
+/// A point-in-time view of the NS pre-filter.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct NsSnapshot {
+    /// Names accepted but not answered yet.
+    pub queued: u64,
+    /// Names currently on the wire.
+    pub in_flight: u64,
+    /// Names answered.
+    pub completed: u64,
+    /// Name tasks that panicked.
+    pub failed: u64,
+}
+
+/// Counters for the NS pre-filter.
+#[derive(Debug, Default)]
+pub struct NsMetrics {
+    queued: AtomicU64,
+    in_flight: AtomicU64,
+    completed: AtomicU64,
+    failed: AtomicU64,
+}
+
+impl NsMetrics {
+    /// The current counters.
+    pub fn snapshot(&self) -> NsSnapshot {
+        NsSnapshot {
+            queued: self.queued.load(Ordering::Relaxed),
+            in_flight: self.in_flight.load(Ordering::Relaxed),
+            completed: self.completed.load(Ordering::Relaxed),
+            failed: self.failed.load(Ordering::Relaxed),
+        }
+    }
+
+    fn accepted(&self) {
+        self.queued.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn started(&self) {
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn finished(&self) {
+        self.in_flight.fetch_sub(1, Ordering::Relaxed);
+        self.queued.fetch_sub(1, Ordering::Relaxed);
+        self.completed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn panicked(&self) {
+        // A panic is rare and metrics are advisory, so a plain saturating
+        // update is enough; it must not wrap if the task died before starting.
+        let in_flight = self.in_flight.load(Ordering::Relaxed);
+        self.in_flight
+            .store(in_flight.saturating_sub(1), Ordering::Relaxed);
+        let queued = self.queued.load(Ordering::Relaxed);
+        self.queued
+            .store(queued.saturating_sub(1), Ordering::Relaxed);
+        self.failed.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// Names per Porkbun batch.
 ///
@@ -57,16 +119,18 @@ pub trait NsPrefilter: Send + Sync {
 /// The production pre-filter, backed by hickory.
 pub struct HickoryPrefilter {
     checker: DelegationChecker<HickoryResolver>,
+    limiter: Arc<Limiter>,
 }
 
 impl HickoryPrefilter {
     /// Builds a resolver from the configured nameservers.
-    pub fn new(config: &NsConfig) -> Result<Self, ApiError> {
+    pub fn new(config: &NsConfig, limiter: Arc<Limiter>) -> Result<Self, ApiError> {
         let resolver = HickoryResolver::new(config).map_err(|error| {
             ApiError::Invalid(format!("could not build the DNS resolver: {error}"))
         })?;
         Ok(Self {
             checker: DelegationChecker::new(resolver, config.clone()),
+            limiter,
         })
     }
 }
@@ -74,6 +138,12 @@ impl HickoryPrefilter {
 #[async_trait]
 impl NsPrefilter for HickoryPrefilter {
     async fn check(&self, domain: &str) -> Delegation {
+        if let Err(error) = self.limiter.acquire(&[(Bucket::Ns, 1)]).await {
+            tracing::warn!(domain, error = %error, "the NS rate limit refused a lookup");
+            return Delegation::Unknown {
+                reason: format!("the NS rate limit could not admit the lookup: {error}"),
+            };
+        }
         self.checker.check(domain).await
     }
 }
@@ -98,6 +168,7 @@ pub struct Pipeline {
     ns: Arc<dyn NsPrefilter>,
     prices: Arc<dyn PriceProvider>,
     ns_concurrency: usize,
+    ns_metrics: Arc<NsMetrics>,
 }
 
 impl Pipeline {
@@ -113,7 +184,13 @@ impl Pipeline {
             ns,
             prices,
             ns_concurrency: ns_concurrency.max(1),
+            ns_metrics: Arc::new(NsMetrics::default()),
         }
+    }
+
+    /// The NS pre-filter counters, for the status endpoint.
+    pub fn ns_metrics(&self) -> Arc<NsMetrics> {
+        Arc::clone(&self.ns_metrics)
     }
 
     /// Runs one job, calling `on_result` as each row is ready.
@@ -214,15 +291,19 @@ impl Pipeline {
         for name in names {
             let ns = Arc::clone(&self.ns);
             let semaphore = Arc::clone(&semaphore);
+            let metrics = Arc::clone(&self.ns_metrics);
             let name = name.clone();
+            metrics.accepted();
             set.spawn(async move {
                 let permit = semaphore.acquire_owned().await;
+                metrics.started();
                 let delegation = match permit {
                     Ok(_permit) => ns.check(&name).await,
                     Err(_) => Delegation::Unknown {
                         reason: "the NS concurrency limit closed".to_owned(),
                     },
                 };
+                metrics.finished();
                 (name, delegation)
             });
         }
@@ -234,6 +315,7 @@ impl Pipeline {
                     answers.insert(name, delegation);
                 }
                 Err(error) => {
+                    self.ns_metrics.panicked();
                     tracing::warn!(error = %error, "an NS task panicked");
                 }
             }
