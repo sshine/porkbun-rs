@@ -118,6 +118,57 @@ impl JobView {
     }
 }
 
+/// `GET /api/limits`: queues, rate buckets and NS progress.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LimitsView {
+    /// Porkbun checks accepted but not answered.
+    #[serde(default)]
+    pub queued: u64,
+    /// Porkbun batches on the wire.
+    #[serde(default)]
+    pub in_flight: u64,
+    /// Every configured rate bucket.
+    #[serde(default)]
+    pub limits: Vec<BucketUsage>,
+    /// The NS pre-filter counters.
+    #[serde(default)]
+    pub ns: NsView,
+}
+
+/// One rate bucket's current fill.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BucketUsage {
+    /// `bulk`, `single`, `sustained` or `ns`.
+    #[serde(default)]
+    pub bucket: String,
+    /// Units inside the window.
+    #[serde(default)]
+    pub used: u32,
+    /// Units the window permits.
+    #[serde(default)]
+    pub limit: u32,
+    /// `domains` or `requests`.
+    #[serde(default)]
+    pub unit: String,
+    /// Window length in seconds.
+    #[serde(default)]
+    pub window_seconds: u64,
+    /// Seconds until the oldest units free.
+    #[serde(default)]
+    pub reset_seconds: u64,
+}
+
+/// The NS pre-filter counters.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NsView {
+    /// Names accepted but not answered.
+    #[serde(default)]
+    pub queued: u64,
+    /// Names on the wire.
+    #[serde(default)]
+    pub in_flight: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

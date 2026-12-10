@@ -41,6 +41,15 @@ test("a first visit selects com, net and org and offers the cookie notice", asyn
   ).toBeVisible();
 });
 
+test("the rate-limit meter shows both queues", async ({ page }) => {
+  await page.goto("/");
+  const capacity = page.getByRole("region", { name: "Rate-limit queues" });
+  await expect(capacity).toBeVisible();
+  await expect(capacity).toContainText("Porkbun check");
+  await expect(capacity).toContainText("NS resolution");
+  await expect(capacity).toContainText("200");
+});
+
 test("a lookup moves through queued, running and done, and sorts locally", async ({
   page,
 }) => {
@@ -184,11 +193,20 @@ test("a search can be shared and the link reproduces it", async ({ page }) => {
   await expect(linkInput).toHaveValue(
     /\?search=coffee&stored_query=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
-  const link = await linkInput.inputValue();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole("button", { name: "Share search" }).click();
+  const reopened = page.getByRole("dialog", { name: "Share this search" });
+  await expect(reopened.getByLabel("Link")).toHaveValue(
+    /\?search=coffee&stored_query=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  const link = await reopened.getByLabel("Link").inputValue();
 
   await page.context().grantPermissions(["clipboard-write"]);
-  await dialog.getByRole("button", { name: "Copy" }).click();
-  await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
+  await reopened.getByRole("button", { name: "Copy" }).click();
+  await expect(reopened.getByRole("button", { name: "Copied" })).toBeVisible();
 
   await page.goto(link);
   await expect(page.getByLabel("Base name")).toHaveValue("coffee");

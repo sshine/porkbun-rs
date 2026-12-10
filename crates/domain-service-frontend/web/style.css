@@ -230,6 +230,74 @@ a:focus-visible {
   font-size: 0.9rem;
 }
 
+.capacity {
+  margin-top: 1.2rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.capacity h2 {
+  font-size: 0.95rem;
+  margin-bottom: 0.7rem;
+}
+
+.meter + .meter {
+  margin-top: 0.8rem;
+}
+
+.meter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+  font-size: 0.83rem;
+}
+
+.meter-label {
+  font-weight: 650;
+}
+
+.meter-numbers {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.meter-track {
+  height: 0.5rem;
+  margin-top: 0.35rem;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: inherit;
+  transition:
+    width 400ms ease,
+    background 400ms ease;
+}
+
+.meter-fill.level-gray {
+  background: #9a9a92;
+}
+
+.meter-fill.level-green {
+  background: #3b9b6e;
+}
+
+.meter-fill.level-orange {
+  background: #d1841e;
+}
+
+.meter-fill.level-red {
+  background: #c2442f;
+}
+
 .results {
   margin-top: 2.2rem;
 }

@@ -15,7 +15,7 @@ use porkbun_core::{DomainStatus, Price, PriceSource, SortMode, sort_results};
 
 use crate::api;
 use crate::cookie;
-use crate::model::{JobView, TldPrice};
+use crate::model::{JobView, LimitsView, TldPrice};
 
 /// The suffixes a first visit searches.
 const DEFAULT_TLDS: [&str; 3] = ["com", "net", "org"];
@@ -33,6 +33,40 @@ struct SearchQuery {
     tlds: Vec<String>,
     first_pos: u16,
     renew_pos: u16,
+}
+
+/// One queue's meter.
+struct Meter {
+    label: &'static str,
+    waiting: u64,
+    in_flight: u64,
+    used: u32,
+    limit: u32,
+    unit: String,
+    window_seconds: u64,
+    reset_seconds: u64,
+    fill_percent: f64,
+    level: &'static str,
+}
+
+impl Meter {
+    fn numbers(&self) -> String {
+        let reset = if self.reset_seconds > 0 {
+            format!(" · frees in {}s", self.reset_seconds)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} waiting · {} on the wire · {} / {} {} / {}s{}",
+            self.waiting,
+            self.in_flight,
+            self.used,
+            self.limit,
+            self.unit,
+            self.window_seconds,
+            reset
+        )
+    }
 }
 
 /// The mount point of the page.
@@ -59,6 +93,23 @@ pub fn App() -> impl IntoView {
     let (share_url, set_share_url) = signal(String::new());
     let (share_error, set_share_error) = signal(None::<String>);
     let (copied, set_copied) = signal(false);
+    let (limits, set_limits) = signal(None::<LimitsView>);
+
+    let escape = window_event_listener(leptos::ev::keydown, move |event| {
+        if event.key() == "Escape" && share_open.get_untracked() {
+            set_share_open.set(false);
+        }
+    });
+    on_cleanup(move || escape.remove());
+
+    spawn_local(async move {
+        loop {
+            if let Ok(view) = api::limits().await {
+                set_limits.set(Some(view));
+            }
+            TimeoutFuture::new(1_500).await;
+        }
+    });
 
     let save_filter = move || {
         if consent.get_untracked() {
@@ -627,6 +678,39 @@ pub fn App() -> impl IntoView {
                 <p class="error" role="alert">{move || error.get().unwrap_or_default()}</p>
             </Show>
 
+            {move || {
+                limits.get().map(|view| {
+                    let meters: Vec<Meter> = [porkbun_meter(&view), ns_meter(&view)]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    view! {
+                        <section class="capacity" aria-label="Rate-limit queues">
+                            <h2>"Rate-limit queues"</h2>
+                            {meters
+                                .into_iter()
+                                .map(|meter| {
+                                    let numbers = meter.numbers();
+                                    let class = format!("meter-fill level-{}", meter.level);
+                                    let style = format!("width:{:.1}%", meter.fill_percent);
+                                    view! {
+                                        <div class="meter">
+                                            <div class="meter-head">
+                                                <span class="meter-label">{meter.label}</span>
+                                                <span class="meter-numbers">{numbers}</span>
+                                            </div>
+                                            <div class="meter-track">
+                                                <div class=class style=style></div>
+                                            </div>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()}
+                        </section>
+                    }
+                })
+            }}
+
             <Show when=move || job.get().is_some_and(|job| job.is_active())>
                 <p class="rate-note">
                     "Porkbun allows 200 domain checks per minute. A long list can take a "
@@ -881,6 +965,74 @@ fn price_at(position: u16, min: u64, max: u64) -> u64 {
     let max = max as f64;
     let value = min * (max / min).powf(t);
     (value.round() as u64).clamp(min as u64, max as u64)
+}
+
+/// The bar fill, driven by whichever is larger: work already spent or work
+/// still waiting. The text shows both numbers separately.
+fn fill_percent(waiting: u64, used: u32, limit: u32) -> f64 {
+    if limit == 0 {
+        return 0.0;
+    }
+    let pressure = u64::from(used).max(waiting);
+    (pressure as f64 / f64::from(limit) * 100.0).min(100.0)
+}
+
+fn fraction(used: u32, limit: u32) -> f64 {
+    if limit == 0 {
+        0.0
+    } else {
+        f64::from(used) / f64::from(limit)
+    }
+}
+
+fn level(fraction: f64) -> &'static str {
+    if fraction <= 0.0 {
+        "gray"
+    } else if fraction < 0.5 {
+        "green"
+    } else if fraction < 0.8 {
+        "orange"
+    } else {
+        "red"
+    }
+}
+
+fn porkbun_meter(view: &LimitsView) -> Option<Meter> {
+    let bulk = view.limits.iter().find(|usage| usage.bucket == "bulk")?;
+    let pressure = view
+        .limits
+        .iter()
+        .filter(|usage| usage.bucket != "ns")
+        .map(|usage| fraction(usage.used, usage.limit))
+        .fold(0.0, f64::max);
+    Some(Meter {
+        label: "Porkbun check",
+        waiting: view.queued,
+        in_flight: view.in_flight,
+        used: bulk.used,
+        limit: bulk.limit,
+        unit: bulk.unit.clone(),
+        window_seconds: bulk.window_seconds,
+        reset_seconds: bulk.reset_seconds,
+        fill_percent: fill_percent(view.queued, bulk.used, bulk.limit),
+        level: level(pressure),
+    })
+}
+
+fn ns_meter(view: &LimitsView) -> Option<Meter> {
+    let ns = view.limits.iter().find(|usage| usage.bucket == "ns")?;
+    Some(Meter {
+        label: "NS resolution",
+        waiting: view.ns.queued,
+        in_flight: view.ns.in_flight,
+        used: ns.used,
+        limit: ns.limit,
+        unit: ns.unit.clone(),
+        window_seconds: ns.window_seconds,
+        reset_seconds: ns.reset_seconds,
+        fill_percent: fill_percent(view.ns.queued, ns.used, ns.limit),
+        level: level(fraction(ns.used, ns.limit)),
+    })
 }
 
 /// The inverse of [`price_at`]: where a price sits on the slider.

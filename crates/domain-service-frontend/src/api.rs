@@ -3,7 +3,7 @@
 use gloo_net::http::Request;
 use serde_json::json;
 
-use crate::model::{JobView, SharedQuery, Tlds};
+use crate::model::{JobView, LimitsView, SharedQuery, Tlds};
 
 async fn decode<T: serde::de::DeserializeOwned>(
     response: gloo_net::http::Response,
@@ -93,4 +93,13 @@ pub async fn get_share(id: &str) -> Result<SharedQuery, String> {
         .await
         .map_err(|error| format!("could not reach the server: {error}"))?;
     decode::<SharedQuery>(response).await
+}
+
+/// The daemon's live queue and rate-limit counters.
+pub async fn limits() -> Result<LimitsView, String> {
+    let response = Request::get("/api/limits")
+        .send()
+        .await
+        .map_err(|error| format!("could not reach the server: {error}"))?;
+    decode::<LimitsView>(response).await
 }

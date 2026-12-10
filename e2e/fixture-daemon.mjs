@@ -199,6 +199,44 @@ const server = http.createServer(async (request, response) => {
   if (request.method === "GET" && url.pathname === "/v1/gtlds") {
     return send(response, 200, { tlds: results.map((result) => result.tld) });
   }
+  if (request.method === "GET" && url.pathname === "/v1/queue") {
+    return send(response, 200, {
+      queued: 0,
+      in_flight: 0,
+      throttled: 0,
+      completed: 0,
+      failed: 0,
+      batches: 0,
+      last_limit: null,
+      limits: [
+        {
+          bucket: "bulk",
+          used: 0,
+          limit: 200,
+          unit: "domains",
+          window_seconds: 60,
+          reset_seconds: 0,
+        },
+        {
+          bucket: "single",
+          used: 0,
+          limit: 10,
+          unit: "requests",
+          window_seconds: 10,
+          reset_seconds: 0,
+        },
+        {
+          bucket: "ns",
+          used: 0,
+          limit: 30,
+          unit: "requests",
+          window_seconds: 1,
+          reset_seconds: 0,
+        },
+      ],
+      ns: { queued: 0, in_flight: 0, completed: 0, failed: 0 },
+    });
+  }
   send(response, 404, { error: "not found" });
 });
 
