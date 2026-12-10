@@ -163,6 +163,46 @@ test("slider positions survive a consented reload", async ({ page }) => {
   await expect(page.locator(".histogram-bar-gold").first()).toBeAttached();
 });
 
+test("a search can be shared and the link reproduces it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "gTLDs", exact: true }).click();
+  const first = page.getByLabel(/1st year/);
+  await first.evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.value = "503";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const firstPosition = await first.inputValue();
+  await page.getByRole("button", { name: "gTLDs", exact: true }).click();
+
+  await check(page);
+  await page.getByRole("button", { name: "Share search" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Share this search" });
+  await expect(dialog).toBeVisible();
+  const linkInput = dialog.getByLabel("Link");
+  await expect(linkInput).toHaveValue(
+    /\?search=coffee&stored_query=share-\d+$/,
+  );
+  const link = await linkInput.inputValue();
+
+  await page.context().grantPermissions(["clipboard-write"]);
+  await dialog.getByRole("button", { name: "Copy" }).click();
+  await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
+
+  await page.goto(link);
+  await expect(page.getByLabel("Base name")).toHaveValue("coffee");
+  await expect(
+    page.getByRole("group", { name: "Selected suffixes" }),
+  ).toContainText(".com");
+  await expect(page.getByRole("status")).toContainText(
+    /Submitting|Queued|Checking|Checked/,
+  );
+
+  await page.getByRole("button", { name: "gTLDs", exact: true }).click();
+  await expect(page.getByLabel(/1st year/)).toHaveValue(firstPosition);
+});
+
 test("a pill can be removed and the selection survives a consented reload", async ({
   page,
 }) => {

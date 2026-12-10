@@ -33,11 +33,14 @@ wasm-bindgen-futures = { workspace = true }
 [dependencies.web-sys]
 version = "0.3.77"
 features = [
+  "Clipboard",
   "Document",
   "Element",
   "Event",
   "HtmlDocument",
   "HtmlInputElement",
   "KeyboardEvent",
+  "Location",
+  "Navigator",
   "Window",
 ]

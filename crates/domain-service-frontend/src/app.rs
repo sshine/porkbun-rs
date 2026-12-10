@@ -26,6 +26,15 @@ const SLIDER_STEPS: u16 = 1_000;
 /// How many bars each histogram draws.
 const HISTOGRAM_BARS: usize = 40;
 
+/// The parameters of the last submitted search, for the share link.
+#[derive(Debug, Clone)]
+struct SearchQuery {
+    base: String,
+    tlds: Vec<String>,
+    first_pos: u16,
+    renew_pos: u16,
+}
+
 /// The mount point of the page.
 #[component]
 pub fn App() -> impl IntoView {
@@ -44,6 +53,12 @@ pub fn App() -> impl IntoView {
         signal(stored_filter.map_or(SLIDER_STEPS, |filter| filter.first.min(SLIDER_STEPS)));
     let (renew_pos, set_renew_pos) =
         signal(stored_filter.map_or(SLIDER_STEPS, |filter| filter.renew.min(SLIDER_STEPS)));
+    let (last_query, set_last_query) = signal(None::<SearchQuery>);
+    let (share_open, set_share_open) = signal(false);
+    let (share_loading, set_share_loading) = signal(false);
+    let (share_url, set_share_url) = signal(String::new());
+    let (share_error, set_share_error) = signal(None::<String>);
+    let (copied, set_copied) = signal(false);
 
     let save_filter = move || {
         if consent.get_untracked() {
@@ -276,17 +291,14 @@ pub fn App() -> impl IntoView {
         save_filter();
     };
 
-    let on_submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let run_lookup = move |requested: String, chosen: Vec<String>| {
         if loading.get() {
             return;
         }
-        let requested = base.get().trim().to_owned();
         if requested.is_empty() {
             set_error.set(Some("Enter a base name.".to_owned()));
             return;
         }
-        let chosen = selected.get_untracked();
         if chosen.is_empty() {
             set_error.set(Some("Choose at least one gTLD before checking.".to_owned()));
             return;
@@ -295,6 +307,12 @@ pub fn App() -> impl IntoView {
         set_loading.set(true);
         set_error.set(None);
         set_job.set(None);
+        set_last_query.set(Some(SearchQuery {
+            base: requested.clone(),
+            tlds: chosen.clone(),
+            first_pos: first_pos.get_untracked(),
+            renew_pos: renew_pos.get_untracked(),
+        }));
 
         spawn_local(async move {
             match api::create_lookup(&requested, &chosen).await {
@@ -331,6 +349,83 @@ pub fn App() -> impl IntoView {
             }
         });
     };
+
+    let on_submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let requested = base.get().trim().to_owned();
+        let chosen = selected.get_untracked();
+        run_lookup(requested, chosen);
+    };
+
+    let open_share = move |_| {
+        let Some(query) = last_query.get_untracked() else {
+            return;
+        };
+        set_share_open.set(true);
+        set_share_loading.set(true);
+        set_share_url.set(String::new());
+        set_share_error.set(None);
+        set_copied.set(false);
+        spawn_local(async move {
+            match api::create_share(&query.base, &query.tlds, query.first_pos, query.renew_pos)
+                .await
+            {
+                Ok(shared) => {
+                    set_share_url.set(share_link(&shared.base, &shared.id));
+                    set_share_loading.set(false);
+                }
+                Err(message) => {
+                    set_share_error.set(Some(message));
+                    set_share_loading.set(false);
+                }
+            }
+        });
+    };
+
+    let copy_share = move |_| {
+        let url = share_url.get_untracked();
+        if url.is_empty() {
+            return;
+        }
+        set_copied.set(false);
+        set_share_error.set(None);
+        spawn_local(async move {
+            if copy_to_clipboard(&url).await {
+                set_copied.set(true);
+            } else {
+                set_share_error.set(Some(
+                    "Could not copy automatically. Select the link and copy it.".to_owned(),
+                ));
+            }
+        });
+    };
+
+    // A share link carries the base in the URL and everything else behind the
+    // id. Applying it performs the same search, which the result cache makes
+    // cheap.
+    spawn_local(async move {
+        let Some(id) = query_param("stored_query") else {
+            return;
+        };
+        let Some(search) = query_param("search") else {
+            return;
+        };
+        match api::get_share(&id).await {
+            Ok(shared) => {
+                let base = if shared.base.is_empty() {
+                    search
+                } else {
+                    shared.base.clone()
+                };
+                set_base.set(base.clone());
+                set_selected.set(shared.tlds.clone());
+                set_first_pos.set(shared.first_pos.min(SLIDER_STEPS));
+                set_renew_pos.set(shared.renew_pos.min(SLIDER_STEPS));
+                run_lookup(base, shared.tlds);
+            }
+            Err(message) => set_error.set(Some(message)),
+        }
+    });
 
     view! {
         <main class="page">
@@ -543,24 +638,37 @@ pub fn App() -> impl IntoView {
                 <section class="results" aria-labelledby="results-heading">
                     <div class="results-head">
                         <h2 id="results-heading">"Results"</h2>
-                        <div class="sort">
-                            <label for="sort">"Sort"</label>
-                            <select
-                                id="sort"
-                                prop:value=move || sort.get().as_str().to_owned()
-                                on:change=move |event| {
-                                    if let Ok(mode) = event_target_value(&event).parse::<SortMode>() {
-                                        set_sort.set(mode);
-                                    }
-                                }
+                        <div class="results-actions">
+                            <button
+                                type="button"
+                                class="share-button"
+                                aria-label="Share search"
+                                title="Share search"
+                                disabled=move || share_loading.get()
+                                on:click=open_share
                             >
-                                {SortMode::ALL
-                                    .into_iter()
-                                    .map(|mode| view! {
-                                        <option value=mode.as_str()>{mode.label()}</option>
-                                    })
-                                    .collect_view()}
-                            </select>
+                                {icon_share()}
+                                <span>"Share"</span>
+                            </button>
+                            <div class="sort">
+                                <label for="sort">"Sort"</label>
+                                <select
+                                    id="sort"
+                                    prop:value=move || sort.get().as_str().to_owned()
+                                    on:change=move |event| {
+                                        if let Ok(mode) = event_target_value(&event).parse::<SortMode>() {
+                                            set_sort.set(mode);
+                                        }
+                                    }
+                                >
+                                    {SortMode::ALL
+                                        .into_iter()
+                                        .map(|mode| view! {
+                                            <option value=mode.as_str()>{mode.label()}</option>
+                                        })
+                                        .collect_view()}
+                                </select>
+                            </div>
                         </div>
                     </div>
 
@@ -628,6 +736,64 @@ pub fn App() -> impl IntoView {
                 </section>
             </Show>
 
+            <Show when=move || share_open.get()>
+                <div
+                    class="modal-backdrop"
+                    role="presentation"
+                    on:click=move |_| set_share_open.set(false)
+                >
+                    <section
+                        class="share-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="share-title"
+                        on:click=move |event| event.stop_propagation()
+                    >
+                        <div class="modal-head">
+                            <h2 id="share-title">"Share this search"</h2>
+                            <button
+                                type="button"
+                                class="modal-close"
+                                aria-label="Close share dialog"
+                                title="Close share dialog"
+                                on:click=move |_| set_share_open.set(false)
+                            >
+                                {icon_x()}
+                            </button>
+                        </div>
+
+                        <Show when=move || share_loading.get()>
+                            <p class="share-note">"Creating a share link…"</p>
+                        </Show>
+
+                        <Show when=move || share_error.get().is_some()>
+                            <p class="error" role="alert">
+                                {move || share_error.get().unwrap_or_default()}
+                            </p>
+                        </Show>
+
+                        <Show when=move || !share_url.get().is_empty()>
+                            <label for="share-link">"Link"</label>
+                            <div class="share-link-row">
+                                <input
+                                    id="share-link"
+                                    type="text"
+                                    readonly
+                                    prop:value=move || share_url.get()
+                                />
+                                <button type="button" class="copy-button" on:click=copy_share>
+                                    {move || if copied.get() { "Copied" } else { "Copy" }}
+                                </button>
+                            </div>
+                            <p class="share-note">
+                                "Opening it runs the same search. Names checked in the last "
+                                "six hours come from the cache."
+                            </p>
+                        </Show>
+                    </section>
+                </div>
+            </Show>
+
             <Show when=move || !consent.get()>
                 <aside class="consent" role="region" aria-label="Cookie notice">
                     <p>
@@ -659,6 +825,40 @@ pub fn App() -> impl IntoView {
 
 fn default_selection() -> Vec<String> {
     DEFAULT_TLDS.iter().map(|tld| (*tld).to_owned()).collect()
+}
+
+/// The absolute link for a saved search.
+fn share_link(base: &str, id: &str) -> String {
+    let Some(window) = web_sys::window() else {
+        return format!("/?search={base}&stored_query={id}");
+    };
+    let location = window.location();
+    let origin = location.origin().unwrap_or_default();
+    let path = location.pathname().unwrap_or_else(|_| "/".to_owned());
+    format!("{origin}{path}?search={base}&stored_query={id}")
+}
+
+/// One query parameter from the current URL, if it is present.
+fn query_param(name: &str) -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    for pair in search.trim_start_matches('?').split('&') {
+        if let Some((key, value)) = pair.split_once('=')
+            && key == name
+        {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+/// Copies text through the asynchronous clipboard API.
+async fn copy_to_clipboard(text: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    wasm_bindgen_futures::JsFuture::from(window.navigator().clipboard().write_text(text))
+        .await
+        .is_ok()
 }
 
 /// The minimum and maximum price in a set, in cents.
@@ -834,6 +1034,15 @@ fn icon_plus() -> impl IntoView {
     view! {
         <svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false">
             <path d="M256 80c0-17.7-14.3-32-32-32s-32 14.3-32 32V224H48c-17.7 0-32 14.3-32 32s14.3 32 32 32H192V432c0 17.7 14.3 32 32 32s32-14.3 32-32V288H400c17.7 0 32-14.3 32-32s-14.3-32-32-32H256V80z"></path>
+        </svg>
+    }
+}
+
+/// Font Awesome Free's `share-nodes`, 448×512.
+fn icon_share() -> impl IntoView {
+    view! {
+        <svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false">
+            <path d="M352 224c53 0 96-43 96-96s-43-96-96-96-96 43-96 96c0 4 .2 8 .7 11.9l-94.1 47C145.4 170.2 125.9 160 104 160c-53 0-96 43-96 96s43 96 96 96c21.9 0 41.4-10.2 54.6-26l94.1 47c-.5 3.9-.7 7.8-.7 11.9 0 53 43 96 96 96s96-43 96-96-43-96-96-96c-21.9 0-41.4 10.2-54.6 26l-94.1-47c.5-3.9.7-7.8.7-11.9s-.2-8-.7-11.9l94.1-47c13.2 15.8 32.7 26 54.6 26z"></path>
         </svg>
     }
 }

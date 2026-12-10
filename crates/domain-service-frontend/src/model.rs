@@ -37,6 +37,26 @@ impl TldPrice {
     }
 }
 
+/// `POST /api/share` and `GET /api/share/{id}`, the parameters behind a link.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SharedQuery {
+    /// The opaque id in the link.
+    #[serde(default)]
+    pub id: String,
+    /// The base label.
+    #[serde(default)]
+    pub base: String,
+    /// The selected suffixes.
+    #[serde(default)]
+    pub tlds: Vec<String>,
+    /// The first-year slider position, 0–1000.
+    #[serde(default)]
+    pub first_pos: u16,
+    /// The renewal slider position, 0–1000.
+    #[serde(default)]
+    pub renew_pos: u16,
+}
+
 /// Parses a decimal price string into cents, or `None` when it is not one.
 fn cents(input: &str) -> Option<u64> {
     let trimmed = input.trim().trim_start_matches('$');

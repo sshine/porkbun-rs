@@ -3,7 +3,7 @@
 use gloo_net::http::Request;
 use serde_json::json;
 
-use crate::model::{JobView, Tlds};
+use crate::model::{JobView, SharedQuery, Tlds};
 
 async fn decode<T: serde::de::DeserializeOwned>(
     response: gloo_net::http::Response,
@@ -62,4 +62,35 @@ pub async fn get_lookup(id: &str) -> Result<JobView, String> {
         .await
         .map_err(|error| format!("could not reach the server: {error}"))?;
     decode::<JobView>(response).await
+}
+
+/// Saves a search behind a share id.
+pub async fn create_share(
+    base: &str,
+    tlds: &[String],
+    first_pos: u16,
+    renew_pos: u16,
+) -> Result<SharedQuery, String> {
+    let response = Request::post("/api/share")
+        .header("Content-Type", "application/json")
+        .json(&json!({
+            "base": base,
+            "tlds": tlds,
+            "first_pos": first_pos,
+            "renew_pos": renew_pos,
+        }))
+        .map_err(|error| format!("could not encode the request: {error}"))?
+        .send()
+        .await
+        .map_err(|error| format!("could not reach the server: {error}"))?;
+    decode::<SharedQuery>(response).await
+}
+
+/// Reads the search behind a share id.
+pub async fn get_share(id: &str) -> Result<SharedQuery, String> {
+    let response = Request::get(&format!("/api/share/{id}"))
+        .send()
+        .await
+        .map_err(|error| format!("could not reach the server: {error}"))?;
+    decode::<SharedQuery>(response).await
 }

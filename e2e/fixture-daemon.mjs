@@ -8,7 +8,9 @@ import http from "node:http";
 
 const PORT = 18080;
 const jobs = new Map();
+const shares = new Map();
 let nextId = 1;
+let nextShareId = 1;
 
 const results = [
   {
@@ -136,6 +138,35 @@ const server = http.createServer(async (request, response) => {
     };
     jobs.set(id, { job, reads: 0 });
     return send(response, 201, job);
+  }
+  if (request.method === "POST" && url.pathname === "/v1/shares") {
+    const body = await readBody(request);
+    if (typeof body.base !== "string" || body.base.includes(".")) {
+      return send(response, 400, {
+        error: "enter one label, not a full domain",
+      });
+    }
+    if (!Array.isArray(body.tlds) || body.tlds.length === 0) {
+      return send(response, 400, { error: "no TLDs were selected" });
+    }
+    const shared = {
+      id: `share-${nextShareId++}`,
+      base: body.base,
+      tlds: body.tlds,
+      first_pos: Number(body.first_pos) || 0,
+      renew_pos: Number(body.renew_pos) || 0,
+      created_at: 1,
+    };
+    shares.set(shared.id, shared);
+    return send(response, 201, shared);
+  }
+  const shareMatch = url.pathname.match(/^\/v1\/shares\/([^/]+)$/);
+  if (request.method === "GET" && shareMatch) {
+    const shared = shares.get(shareMatch[1]);
+    if (!shared) {
+      return send(response, 404, { error: "no shared query" });
+    }
+    return send(response, 200, shared);
   }
   const match = url.pathname.match(/^\/v1\/jobs\/([^/]+)$/);
   if (request.method === "GET" && match) {
