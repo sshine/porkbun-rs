@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "domain-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "clap",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "domain-service-frontend"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "console_error_panic_hook",
  "gloo-net 0.8.0",
@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "domaind"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1843,7 +1843,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "porkbun-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "porkbun-core",
@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "porkbun-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "hickory-resolver",
