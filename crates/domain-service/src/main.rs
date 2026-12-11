@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -152,7 +153,8 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
             ServeDir::new(&args.static_root)
                 .append_index_html_on_directories(true)
                 .not_found_service(ServeFile::new(index)),
-        );
+        )
+        .layer(middleware::from_fn(no_store_static));
 
     let health = health_router(state);
     let listener = tokio::net::TcpListener::bind(&args.bind)
@@ -188,6 +190,17 @@ async fn serve(args: &Args) -> Result<(), StartupError> {
 
     health_handle.abort();
     result
+}
+
+/// Static files must be revalidated or refetched: the bundle names are not
+/// content-addressed, and the Nix store files carry a 1970 mtime.
+async fn no_store_static(request: axum::extract::Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 fn health_router(state: AppState) -> Router {
