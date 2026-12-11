@@ -2,8 +2,8 @@ apiVersion: v2
 name: domain-service
 description: "domain-service: domain availability lookup daemon and web service"
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 keywords:
   - porkbun
   - domains

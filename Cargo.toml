@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -12,8 +12,8 @@ repository = "https://github.com/sshine/porkbun-rs"
 # Versions live here and the crates inherit them; feature sets stay with the
 # crate that needs them, since those are what differ between members.
 [workspace.dependencies]
-porkbun-core = { version = "0.1.0", path = "crates/porkbun-core" }
-porkbun-api = { version = "0.1.0", path = "crates/porkbun-api" }
+porkbun-core = { version = "0.2.0", path = "crates/porkbun-core" }
+porkbun-api = { version = "0.2.0", path = "crates/porkbun-api" }
 
 async-trait = "0.1"
 axum = { version = "0.8.9", default-features = false }
