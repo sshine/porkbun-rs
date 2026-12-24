@@ -16,7 +16,7 @@
   domain-service,
   frontend,
   version,
-  name ? "ghcr.io/sshine/domain-service",
+  name ? "cr.shine.town/sshine/domain-service",
   tag ? "latest",
 }:
 dockerTools.streamLayeredImage {

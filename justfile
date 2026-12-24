@@ -122,6 +122,21 @@ chart-package:
 image:
     nix build .#image --no-link --print-out-paths
 
+# Build and push the image to cr.shine.town as :latest, :<version>, and :<short-sha>
+image-push:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    image=$(nix build .#image --no-link --print-out-paths)
+    version=$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
+    sha=$(git rev-parse --short HEAD 2>/dev/null || true)
+    for tag in latest "$version" "$sha"; do
+      [ -n "$tag" ] || continue
+      echo "pushing cr.shine.town/sshine/domain-service:$tag"
+      "$image" | skopeo copy --insecure-policy \
+        docker-archive:/dev/stdin \
+        "docker://cr.shine.town/sshine/domain-service:$tag"
+    done
+
 # Run the same checks as CI
 ci: fmt-check lint test chart-check
     @echo "All CI checks passed!"
